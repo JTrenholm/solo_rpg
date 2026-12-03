@@ -3,6 +3,7 @@ import {
   Backpack,
   BookOpen,
   Compass,
+  KeyRound,
   Play,
   Settings,
   SlidersHorizontal,
@@ -14,6 +15,7 @@ import { GearView } from './components/GearView';
 import { JournalView } from './components/JournalView';
 import { MapView } from './components/MapView';
 import {
+  ApiKeySetupModal,
   CreatorModal,
   DeathModal,
   QuickStatModal,
@@ -26,6 +28,7 @@ import { PlayView } from './components/PlayView';
 import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
 import { createStarterCampaign, VIBE_CHIPS } from './engine/defaults';
 import {
+  MissingApiKeyError,
   requestCampaignBootstrap,
   requestChronicleCompress,
   requestGmTurn,
@@ -55,6 +58,7 @@ import {
 import {
   applyTheme,
   campaignDB,
+  hasApiKey,
   loadSettings,
   MAX_SLOTS,
   playSound,
@@ -111,6 +115,8 @@ export default function App() {
   const [rosterOpen, setRosterOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'ai' | 'files' | 'theme' | 'backup'>('ai');
+  const [apiKeySaved, setApiKeySaved] = useState<boolean>(() => hasApiKey());
+  const [apiKeyPromptOpen, setApiKeyPromptOpen] = useState<boolean>(() => !hasApiKey());
   const [creatorState, setCreatorState] = useState<{
     open: boolean;
     slotId: number;
@@ -339,6 +345,13 @@ export default function App() {
         }
       }
 
+      if (!hasApiKey()) {
+        setApiKeySaved(false);
+        setApiKeyPromptOpen(true);
+        showToast('Add your Gemini API key to play a turn.');
+        return;
+      }
+
       // Snapshot for undo before mutating
       const preSnapshot = JSON.parse(JSON.stringify(campaign)) as Campaign;
       const undoEntry = { ...preSnapshot };
@@ -459,7 +472,11 @@ export default function App() {
         // Revert unfulfilled player turn so chat never gets polluted with half-turns
         await persistCampaign(preSnapshot);
         const msg = err instanceof Error ? err.message : 'Request failed.';
-        if (msg === 'CANCELLED' || (err instanceof DOMException && err.name === 'AbortError')) {
+        if (err instanceof MissingApiKeyError) {
+          setApiKeySaved(false);
+          setApiKeyPromptOpen(true);
+          showToast('Add your Gemini API key to continue.');
+        } else if (msg === 'CANCELLED' || (err instanceof DOMException && err.name === 'AbortError')) {
           showToast('Generation stopped.');
         } else {
           lastFailedRef.current = { text: trimmed, opts };
@@ -522,6 +539,12 @@ export default function App() {
       importNotes: string;
     }) => {
       if (isBusy) return;
+      if (!hasApiKey()) {
+        setApiKeySaved(false);
+        setApiKeyPromptOpen(true);
+        showToast('Add your Gemini API key to generate a campaign.');
+        return;
+      }
       setIsBusy(true);
       try {
         let userPrompt = '';
@@ -856,6 +879,17 @@ export default function App() {
 
           <div className="flex items-center gap-2 shrink-0">
             <PWAInstallButton compact />
+            {!apiKeySaved && (
+              <button
+                type="button"
+                onClick={() => setApiKeyPromptOpen(true)}
+                data-testid="header-api-key-btn"
+                className="min-h-[36px] px-2.5 sm:px-3 rounded-lg bg-[var(--accent)]/15 border border-[var(--accent)] text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/25 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>API Key</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setRosterOpen(true)}
@@ -1161,6 +1195,7 @@ export default function App() {
         initialTab={settingsTab}
         settings={settings}
         hasActiveCampaign={Boolean(campaign)}
+        apiKeySaved={apiKeySaved}
         onClose={() => setSettingsOpen(false)}
         onUpdateSettings={updateSettings}
         onSelectPreset={(presetKey) => {
@@ -1189,7 +1224,23 @@ export default function App() {
           showToast('Exported full backup.');
         }}
         onImportBackup={(f) => void handleImportBackup(f)}
+        onApiKeyChange={(hasKey) => setApiKeySaved(hasKey)}
         onToast={showToast}
+      />
+
+      <ApiKeySetupModal
+        open={apiKeyPromptOpen}
+        hasExistingKey={apiKeySaved}
+        onSaved={() => {
+          setApiKeySaved(true);
+          setApiKeyPromptOpen(false);
+          showToast('Gemini API key saved locally. Ready to play!');
+        }}
+        onCleared={() => {
+          setApiKeySaved(false);
+          showToast('Gemini API key cleared.');
+        }}
+        onSkip={() => setApiKeyPromptOpen(false)}
       />
 
       <QuickStatModal

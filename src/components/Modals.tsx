@@ -1,5 +1,17 @@
 import React, { useState } from 'react';
-import { Download, Globe, RefreshCw, Skull, Sparkles, Upload, X } from 'lucide-react';
+import {
+  Download,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Globe,
+  KeyRound,
+  RefreshCw,
+  Skull,
+  Sparkles,
+  Upload,
+  X,
+} from 'lucide-react';
 import {
   DEFAULT_RULES_MD,
   DEFAULT_WORLD_MD,
@@ -9,8 +21,9 @@ import {
   VIBE_CHIPS,
   WORLD_TEMPLATES,
 } from '../engine/defaults';
+import { testGeminiApiKey } from '../engine/gmClient';
 import { clamp, detectActiveWorldTitle, formatClock } from '../engine/rpgEngine';
-import { MAX_SLOTS } from '../engine/storage';
+import { clearApiKey, loadApiKey, MAX_SLOTS, saveApiKey } from '../engine/storage';
 import type {
   AppSettings,
   Campaign,
@@ -442,6 +455,8 @@ interface SettingsModalProps {
   onSyncWorldToActive?: (worldMdOverride?: string) => void;
   onExportFullBackup: () => void;
   onImportBackup: (file: File) => void;
+  apiKeySaved?: boolean;
+  onApiKeyChange?: (hasKey: boolean) => void;
   onToast: (msg: string) => void;
 }
 
@@ -462,6 +477,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialTab,
   settings,
   hasActiveCampaign = false,
+  apiKeySaved = false,
   onClose,
   onUpdateSettings,
   onSelectPreset,
@@ -469,29 +485,60 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSyncWorldToActive,
   onExportFullBackup,
   onImportBackup,
+  onApiKeyChange,
   onToast,
 }) => {
   const [tab, setTab] = useState<'ai' | 'files' | 'theme' | 'backup'>(initialTab);
   const [pingResult, setPingResult] = useState<string | null>(null);
+  const [testingKey, setTestingKey] = useState(false);
+  const [apiKeyDraft, setApiKeyDraft] = useState('');
+  const [showKey, setShowKey] = useState(false);
 
   React.useEffect(() => {
-    if (open) setTab(initialTab);
+    if (open) {
+      setTab(initialTab);
+      setApiKeyDraft(loadApiKey());
+      setShowKey(false);
+      setPingResult(null);
+    }
   }, [open, initialTab]);
 
   if (!open) return null;
 
+  const handleSaveKey = () => {
+    const trimmed = apiKeyDraft.trim();
+    if (!trimmed) {
+      onToast('Paste your Gemini API key before saving.');
+      return;
+    }
+    saveApiKey(trimmed);
+    setApiKeyDraft(trimmed);
+    setPingResult('Saved locally in your browser.');
+    onApiKeyChange?.(true);
+    onToast('Gemini API key saved locally.');
+  };
+
+  const handleClearKey = () => {
+    clearApiKey();
+    setApiKeyDraft('');
+    setPingResult('API key cleared from this browser.');
+    onApiKeyChange?.(false);
+    onToast('Gemini API key cleared.');
+  };
+
   const checkHealth = async () => {
-    setPingResult('Checking AI connection...');
+    const keyToTest = apiKeyDraft.trim() || loadApiKey();
+    if (!keyToTest) {
+      setPingResult('Enter and save a Gemini API key first.');
+      return;
+    }
+    setTestingKey(true);
+    setPingResult('Testing Gemini API key...');
     try {
-      const res = await fetch('/api/gm/health');
-      const data = (await res.json()) as { ok?: boolean; configured?: boolean; playModel?: string };
-      if (data.ok && data.configured) {
-        setPingResult(`Connected · Ready (${data.playModel || 'Gemini 4 Flash'})`);
-      } else {
-        setPingResult('Server reachable, awaiting Gemini key in Settings > Secrets.');
-      }
-    } catch {
-      setPingResult('Could not reach server route.');
+      const result = await testGeminiApiKey(keyToTest);
+      setPingResult(result.message);
+    } finally {
+      setTestingKey(false);
     }
   };
 
@@ -553,23 +600,98 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {tab === 'ai' && (
             <>
-              <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-4 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
+              <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="text-sm font-semibold text-[var(--text)]">Built-in Gemini 4 Engine</div>
-                    <div className="text-xs text-[var(--muted)]">
-                      Server-managed streaming turns with automatic background memory compression.
+                    <div className="text-sm font-semibold text-[var(--text)] flex items-center gap-1.5">
+                      <KeyRound className="w-4 h-4 text-[var(--accent)]" aria-hidden="true" />
+                      <span>Gemini API Key (BYOK)</span>
+                    </div>
+                    <div className="text-xs text-[var(--muted)] mt-0.5">
+                      Runs directly from your browser with no backend required. Stored only in localStorage.
                     </div>
                   </div>
+                  <span
+                    data-testid="settings-key-status"
+                    className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border shrink-0 ${
+                      apiKeySaved
+                        ? 'text-[var(--success)] border-[var(--success)]/40 bg-[var(--success)]/10'
+                        : 'text-[var(--accent)] border-[var(--accent)]/40 bg-[var(--accent)]/10'
+                    }`}
+                  >
+                    {apiKeySaved ? 'Key Saved' : 'Not Set'}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type={showKey ? 'text' : 'password'}
+                    value={apiKeyDraft}
+                    onChange={(e) => setApiKeyDraft(e.target.value)}
+                    placeholder="AIza..."
+                    autoComplete="off"
+                    spellCheck={false}
+                    aria-label="Gemini API key"
+                    data-testid="settings-api-key-input"
+                    className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl bg-[var(--surface)] border border-[var(--border)] font-mono-tab text-xs text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+                  />
                   <button
                     type="button"
-                    onClick={() => void checkHealth()}
-                    className="min-h-[36px] px-3 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold inline-flex items-center gap-1.5 hover:border-[var(--accent)] cursor-pointer shrink-0"
+                    onClick={() => setShowKey((prev) => !prev)}
+                    aria-label={showKey ? 'Hide API key' : 'Show API key'}
+                    data-testid="settings-toggle-key-vis"
+                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-[var(--surface-alt)] border border-[var(--border)] text-[var(--muted)] hover:text-[var(--text)] cursor-pointer shrink-0"
                   >
-                    <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Test</span>
+                    {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleSaveKey}
+                    data-testid="settings-save-key-btn"
+                    className="min-h-[36px] px-3.5 rounded-lg bg-[var(--accent)] text-[#0b0d11] text-xs font-semibold hover:opacity-90 cursor-pointer"
+                  >
+                    Save Key
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClearKey}
+                    disabled={!apiKeySaved && !apiKeyDraft.trim()}
+                    data-testid="settings-clear-key-btn"
+                    className="min-h-[36px] px-3 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] hover:border-[var(--danger)] disabled:opacity-40 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    disabled={testingKey}
+                    onClick={() => void checkHealth()}
+                    data-testid="settings-test-key-btn"
+                    className="min-h-[36px] px-3 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold inline-flex items-center gap-1.5 hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${testingKey ? 'animate-spin' : ''}`} aria-hidden="true" />
+                    <span>{testingKey ? 'Testing...' : 'Test'}</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-col gap-1 pt-0.5 text-[11px] text-[var(--muted)]">
+                  <a
+                    href="https://aistudio.google.com/app/apikey"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="settings-get-key-link"
+                    className="inline-flex items-center gap-1 text-[var(--accent-2)] hover:underline font-semibold w-fit"
+                  >
+                    <span>Get a free Gemini API key at Google AI Studio</span>
+                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                  </a>
+                  <span>
+                    Keys are never exported in backups. Avoid saving personal API keys on shared or public computers.
+                  </span>
+                </div>
+
                 {pingResult && <div className="text-xs font-mono-tab text-[var(--accent-2)]">{pingResult}</div>}
               </div>
 
@@ -1134,3 +1256,168 @@ export const DeathModal: React.FC<DeathModalProps> = ({
     </div>
   );
 };
+
+/* --------------------------------------------------------------------------
+   FIRST-TIME BYOK GEMINI API KEY SETUP MODAL
+   -------------------------------------------------------------------------- */
+interface ApiKeySetupModalProps {
+  open: boolean;
+  hasExistingKey: boolean;
+  onSaved: () => void;
+  onCleared: () => void;
+  onSkip: () => void;
+}
+
+export const ApiKeySetupModal: React.FC<ApiKeySetupModalProps> = ({
+  open,
+  hasExistingKey,
+  onSaved,
+  onCleared,
+  onSkip,
+}) => {
+  const [draft, setDraft] = useState('');
+  const [showKey, setShowKey] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (open) {
+      setDraft(loadApiKey());
+      setShowKey(false);
+      setErrorMsg(null);
+    }
+  }, [open]);
+
+  if (!open) return null;
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = draft.trim();
+    if (!trimmed) {
+      setErrorMsg('Please paste your Gemini API key first, or choose Skip for now.');
+      return;
+    }
+    saveApiKey(trimmed);
+    onSaved();
+  };
+
+  return (
+    <div
+      data-testid="apikey-setup-modal"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+    >
+      <form
+        onSubmit={handleSubmit}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Connect Gemini API Key"
+        className="w-full max-w-md rounded-2xl bg-[var(--surface)] border border-[var(--accent)]/60 overflow-hidden shadow-2xl"
+      >
+        <div className="px-5 py-4 border-b border-[var(--border)] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <KeyRound className="w-5 h-5 text-[var(--accent)] shrink-0" aria-hidden="true" />
+            <h2 className="font-display text-lg font-semibold text-[var(--text)] m-0">
+              Connect Your Gemini API Key
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onSkip}
+            aria-label="Dismiss API key setup"
+            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--text)] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4">
+          <p className="m-0 text-sm text-[var(--text)] leading-relaxed">
+            Solo Engine talks directly to Google&apos;s Gemini API from your browser so it runs anywhere—including
+            GitHub Pages—with no server needed.
+          </p>
+
+          <a
+            href="https://aistudio.google.com/app/apikey"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="setup-get-key-link"
+            className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--surface-alt)] border border-[var(--border)] hover:border-[var(--accent-2)] text-xs font-semibold text-[var(--accent-2)] inline-flex items-center justify-between gap-2 transition-colors"
+          >
+            <span>Get a free Gemini API key from Google AI Studio</span>
+            <ExternalLink className="w-4 h-4 shrink-0" aria-hidden="true" />
+          </a>
+
+          <div className="space-y-1.5">
+            <label htmlFor="setup-gemini-key" className="block text-xs font-semibold text-[var(--muted)]">
+              Paste your Gemini API Key
+            </label>
+            <div className="flex items-center gap-1.5">
+              <input
+                id="setup-gemini-key"
+                type={showKey ? 'text' : 'password'}
+                value={draft}
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  setErrorMsg(null);
+                }}
+                placeholder="AIza..."
+                autoComplete="off"
+                spellCheck={false}
+                data-testid="setup-api-key-input"
+                className="flex-1 min-w-0 min-h-[44px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] font-mono-tab text-xs text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+              />
+              <button
+                type="button"
+                onClick={() => setShowKey((prev) => !prev)}
+                aria-label={showKey ? 'Hide API key' : 'Show API key'}
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[var(--surface-alt)] border border-[var(--border)] text-[var(--muted)] hover:text-[var(--text)] cursor-pointer shrink-0"
+              >
+                {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+            {errorMsg && <p className="m-0 text-xs text-[var(--danger)]">{errorMsg}</p>}
+          </div>
+
+          <p className="m-0 text-[11px] text-[var(--muted)] leading-relaxed">
+            Your key is saved only in this browser&apos;s <span className="font-mono-tab">localStorage</span> and can
+            be changed or cleared anytime in Settings. Only save personal keys on your own trusted device.
+          </p>
+        </div>
+
+        <div className="px-5 py-3.5 border-t border-[var(--border)] bg-[var(--surface-alt)] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onSkip}
+              data-testid="setup-skip-btn"
+              className="min-h-[40px] px-3.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-xs font-semibold text-[var(--muted)] hover:text-[var(--text)] cursor-pointer"
+            >
+              Skip for now
+            </button>
+            {hasExistingKey && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearApiKey();
+                  setDraft('');
+                  onCleared();
+                }}
+                data-testid="setup-clear-key-btn"
+                className="min-h-[40px] px-3 rounded-xl bg-[var(--danger)]/15 border border-[var(--danger)]/50 text-xs font-semibold text-[#fca5a5] cursor-pointer"
+              >
+                Clear Key
+              </button>
+            )}
+          </div>
+          <button
+            type="submit"
+            data-testid="setup-save-key-btn"
+            className="min-h-[40px] px-4 rounded-xl bg-[var(--accent)] text-[#0b0d11] text-xs font-semibold hover:opacity-90 cursor-pointer"
+          >
+            Save &amp; Play
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};
+

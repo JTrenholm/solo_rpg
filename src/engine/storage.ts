@@ -4,9 +4,46 @@ import type { AppSettings, Campaign, MoodLightingKey, ThemePalette } from './typ
 import { inferWorldTheme } from './worldAtmosphere';
 
 const SETTINGS_KEY = 'solo_rpg_engine_settings_v2';
+const GEMINI_API_KEY_STORAGE = 'solo_rpg_gemini_api_key';
 const DB_NAME = 'SoloRpgEngineDB_v1';
 const STORE_NAME = 'slots';
 export const MAX_SLOTS = 3;
+
+export function loadApiKey(): string {
+  try {
+    if (typeof localStorage === 'undefined') return '';
+    return String(localStorage.getItem(GEMINI_API_KEY_STORAGE) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function saveApiKey(apiKey: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const trimmed = String(apiKey || '').trim();
+    if (!trimmed) {
+      localStorage.removeItem(GEMINI_API_KEY_STORAGE);
+    } else {
+      localStorage.setItem(GEMINI_API_KEY_STORAGE, trimmed);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function clearApiKey(): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.removeItem(GEMINI_API_KEY_STORAGE);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function hasApiKey(): boolean {
+  return loadApiKey().length > 0;
+}
 
 const VALID_MOODS: MoodLightingKey[] = [
   'auto',
