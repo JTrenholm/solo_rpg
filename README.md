@@ -1,5 +1,7 @@
 # Solo Engine — AI-Powered Solo Tabletop RPG
 
+![Solo Engine Gameplay](screenshot.jpg)
+
 A mobile-friendly Progressive Web App (PWA) for running solo tabletop RPG campaigns with an AI Game Master powered by Google Gemini. Designed to be modular, fast, and 100% client-side—bring your own world, ruleset, and free Gemini API key.
 
 👉 **[Play Live on GitHub Pages](https://jtrenholm.github.io/solo_rpg/)**
