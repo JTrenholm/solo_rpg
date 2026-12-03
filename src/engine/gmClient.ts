@@ -1,9 +1,9 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
-import { loadApiKey } from './storage';
-import type { ThinkingDepth } from './types';
+import { loadApiKey, loadSelectedModel } from './storage';
+import type { GeminiModelId, ThinkingDepth } from './types';
 
-export const PLAY_MODEL = 'gemini-4-hydrogen';
-export const MEMORY_MODEL = 'gemini-3.1-flash-lite';
+export const PLAY_MODEL: GeminiModelId = 'gemini-4-hydrogen';
+export const MEMORY_MODEL: GeminiModelId = 'gemini-3.1-flash-lite';
 
 export class MissingApiKeyError extends Error {
   constructor(message = 'Add your Gemini API key in Settings to play.') {
@@ -16,6 +16,7 @@ export interface TurnRequest {
   systemInstruction: string;
   messages: Array<{ role: 'user' | 'model'; text: string }>;
   thinkingDepth: ThinkingDepth;
+  model?: GeminiModelId;
   stream: boolean;
   signal?: AbortSignal;
   onStreamText?: (fullText: string) => void;
@@ -35,7 +36,10 @@ function getBrowserAiClient(apiKeyOverride?: string): GoogleGenAI {
   return new GoogleGenAI({ apiKey });
 }
 
-function mapThinkingLevel(depth: ThinkingDepth | string): ThinkingLevel {
+function mapThinkingLevel(depth: ThinkingDepth | string, model: string): ThinkingLevel {
+  if (model === MEMORY_MODEL) {
+    return ThinkingLevel.MINIMAL;
+  }
   const d = String(depth || 'LOW').toUpperCase();
   if (d === 'HIGH') return ThinkingLevel.HIGH;
   if (d === 'MEDIUM') return ThinkingLevel.MEDIUM;
@@ -68,22 +72,60 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export function formatClientApiError(err: unknown): string {
-  if (err instanceof MissingApiKeyError) return err.message;
+export type PlayErrorKind = 'auth' | 'rate_limit' | 'network' | 'generic';
+
+export interface PlayErrorInfo {
+  kind: PlayErrorKind;
+  title: string;
+  message: string;
+}
+
+export function classifyApiError(err: unknown): PlayErrorInfo {
+  if (err instanceof MissingApiKeyError) {
+    return {
+      kind: 'auth',
+      title: 'Gemini API Key Required',
+      message: err.message,
+    };
+  }
   const raw = err instanceof Error ? err.message : String(err || 'Unexpected AI error');
   if (/API_KEY_INVALID|API key not valid|PERMISSION_DENIED|401|403/i.test(raw)) {
-    return 'Your Gemini API key was rejected (401/403). Double-check or replace it in Settings.';
+    return {
+      kind: 'auth',
+      title: 'API Key Rejected (401 / 403)',
+      message: 'Your Gemini API key was rejected or lacks access to the selected model. Check or replace it in Settings.',
+    };
   }
-  if (/RESOURCE_EXHAUSTED|429/i.test(raw)) {
-    return 'Gemini API rate limit reached (429). Wait a few seconds and tap Retry Turn.';
+  if (/RESOURCE_EXHAUSTED|429|rate limit|quota/i.test(raw)) {
+    return {
+      kind: 'rate_limit',
+      title: 'Rate Limit Reached (429)',
+      message: 'This model hit a temporary quota limit. Wait a moment to retry, or switch to Gemini 3.1 Flash-Lite.',
+    };
   }
   if (/503|UNAVAILABLE|high demand|overloaded/i.test(raw)) {
-    return 'Gemini AI is experiencing a brief demand spike. Wait a moment and try again.';
+    return {
+      kind: 'network',
+      title: 'Gemini Service Busy (503)',
+      message: 'Gemini is experiencing a brief demand spike. Wait a few seconds and retry your turn.',
+    };
   }
-  if (/Failed to fetch|NetworkError|TypeError: fetch/i.test(raw)) {
-    return 'Network error reaching the Gemini API. Check your internet connection and try again.';
+  if (/Failed to fetch|NetworkError|TypeError: fetch|offline|network/i.test(raw)) {
+    return {
+      kind: 'network',
+      title: 'Connection Interrupted',
+      message: 'Could not reach the Gemini API. Check your internet connection and tap Retry Turn.',
+    };
   }
-  return raw.slice(0, 260);
+  return {
+    kind: 'generic',
+    title: 'Turn Could Not Complete',
+    message: raw.slice(0, 260),
+  };
+}
+
+export function formatClientApiError(err: unknown): string {
+  return classifyApiError(err).message;
 }
 
 async function generateWithFallback(
@@ -91,16 +133,17 @@ async function generateWithFallback(
   opts: {
     contents: unknown;
     systemInstruction: string;
-    thinkingLevel: ThinkingLevel;
+    thinkingDepth: ThinkingDepth;
     responseMimeType?: string;
-    primaryModel?: string;
-    fallbackModel?: string;
+    primaryModel?: GeminiModelId;
+    fallbackModel?: GeminiModelId;
   }
 ): Promise<TurnResponse> {
-  const primary = opts.primaryModel || PLAY_MODEL;
-  const fallback = opts.fallbackModel || MEMORY_MODEL;
+  const primary = opts.primaryModel || loadSelectedModel() || PLAY_MODEL;
+  const fallback = opts.fallbackModel || (primary === MEMORY_MODEL ? PLAY_MODEL : MEMORY_MODEL);
 
-  const callModel = async (model: string, level: ThinkingLevel): Promise<TurnResponse> => {
+  const callModel = async (model: string, depth: ThinkingDepth): Promise<TurnResponse> => {
+    const level = mapThinkingLevel(depth, model);
     const config: Record<string, unknown> = {
       systemInstruction: opts.systemInstruction,
       thinkingConfig: { thinkingLevel: level },
@@ -119,17 +162,16 @@ async function generateWithFallback(
   };
 
   try {
-    const res = await callModel(primary, opts.thinkingLevel);
+    const res = await callModel(primary, opts.thinkingDepth);
     if (res.rawText) return res;
     throw new Error('Empty primary model response');
   } catch (firstErr) {
-    if (!isFallbackEligibleError(firstErr)) {
+    if (!isFallbackEligibleError(firstErr) || fallback === primary) {
       throw new Error(formatClientApiError(firstErr));
     }
     await delay(400);
     try {
-      const fbLevel = fallback === MEMORY_MODEL ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
-      const fbRes = await callModel(fallback, fbLevel);
+      const fbRes = await callModel(fallback, 'LOW');
       if (fbRes.rawText) return fbRes;
     } catch (fbErr) {
       throw new Error(formatClientApiError(fbErr));
@@ -145,12 +187,14 @@ export async function requestGmTurn(req: TurnRequest): Promise<TurnResponse> {
     throw new Error('Messages cannot be empty.');
   }
 
-  const level = mapThinkingLevel(req.thinkingDepth);
+  const primary = req.model || loadSelectedModel() || PLAY_MODEL;
+  const fallback: GeminiModelId = primary === MEMORY_MODEL ? PLAY_MODEL : MEMORY_MODEL;
 
   if (req.stream) {
-    const streamFromModel = async (model: string, thinkingLevel: ThinkingLevel) => {
+    const streamFromModel = async (model: string, depth: ThinkingDepth) => {
       let fullText = '';
       let truncated = false;
+      const thinkingLevel = mapThinkingLevel(depth, model);
       const responseStream = await ai.models.generateContentStream({
         model,
         contents,
@@ -176,7 +220,7 @@ export async function requestGmTurn(req: TurnRequest): Promise<TurnResponse> {
     };
 
     try {
-      const primaryRes = await streamFromModel(PLAY_MODEL, level);
+      const primaryRes = await streamFromModel(primary, req.thinkingDepth);
       if (primaryRes.rawText.trim()) return primaryRes;
       throw new Error('503 UNAVAILABLE empty stream');
     } catch (primaryErr) {
@@ -188,7 +232,7 @@ export async function requestGmTurn(req: TurnRequest): Promise<TurnResponse> {
       }
       if (isFallbackEligibleError(primaryErr)) {
         try {
-          const fbRes = await streamFromModel(MEMORY_MODEL, ThinkingLevel.MINIMAL);
+          const fbRes = await streamFromModel(fallback, 'LOW');
           if (fbRes.rawText.trim()) return fbRes;
         } catch (fbErr) {
           if (fbErr instanceof Error && fbErr.message === 'CANCELLED') throw fbErr;
@@ -202,7 +246,9 @@ export async function requestGmTurn(req: TurnRequest): Promise<TurnResponse> {
   const res = await generateWithFallback(ai, {
     contents,
     systemInstruction: req.systemInstruction,
-    thinkingLevel: level,
+    thinkingDepth: req.thinkingDepth,
+    primaryModel: primary,
+    fallbackModel: fallback,
   });
   if (!res.rawText.trim()) {
     throw new Error('Model returned an empty response. Tap Retry Turn.');
@@ -213,14 +259,16 @@ export async function requestGmTurn(req: TurnRequest): Promise<TurnResponse> {
 
 export async function requestCampaignBootstrap(
   systemInstruction: string,
-  prompt: string
+  prompt: string,
+  model?: GeminiModelId
 ): Promise<{ rawText: string; usedModel: string }> {
   const ai = getBrowserAiClient();
   const res = await generateWithFallback(ai, {
     contents: prompt,
     systemInstruction,
-    thinkingLevel: ThinkingLevel.LOW,
+    thinkingDepth: 'LOW',
     responseMimeType: 'application/json',
+    primaryModel: model || loadSelectedModel() || PLAY_MODEL,
   });
   if (!res.rawText.trim()) {
     throw new Error('Campaign generator returned empty output.');
@@ -236,7 +284,7 @@ export async function requestChronicleCompress(
   const res = await generateWithFallback(ai, {
     contents: prompt,
     systemInstruction,
-    thinkingLevel: ThinkingLevel.MINIMAL,
+    thinkingDepth: 'LOW',
     responseMimeType: 'application/json',
     primaryModel: MEMORY_MODEL,
     fallbackModel: PLAY_MODEL,
@@ -248,14 +296,16 @@ export async function requestChronicleCompress(
 }
 
 export async function testGeminiApiKey(
-  candidateKey?: string
+  candidateKey?: string,
+  model?: GeminiModelId
 ): Promise<{ ok: boolean; model?: string; message: string }> {
   try {
     const ai = getBrowserAiClient(candidateKey);
     const res = await generateWithFallback(ai, {
       contents: 'Reply with OK.',
       systemInstruction: 'Respond with the single word OK.',
-      thinkingLevel: ThinkingLevel.LOW,
+      thinkingDepth: 'LOW',
+      primaryModel: model || loadSelectedModel() || PLAY_MODEL,
     });
     return {
       ok: true,

@@ -24,11 +24,25 @@ export const JournalView: React.FC<Props> = ({
     return <div className="p-4 text-sm text-[var(--muted)]">No active campaign loaded.</div>;
   }
 
+  const commsKey = (campaign.hudConfig.commsLabel || 'Journal').toLowerCase();
+  const labels =
+    commsKey.includes('comm')
+      ? { messages: 'Messages', contacts: 'Contacts', scanner: 'Net Feed', chronicle: 'Chronicle' }
+      : commsKey.includes('case')
+        ? { messages: 'Notes', contacts: 'Witnesses', scanner: 'Wire', chronicle: 'Case Log' }
+        : commsKey.includes('subspace')
+          ? { messages: 'Transmissions', contacts: 'Contacts', scanner: 'Scanner', chronicle: 'Ship Log' }
+          : commsKey.includes('radio')
+            ? { messages: 'Dispatches', contacts: 'Contacts', scanner: 'Broadcasts', chronicle: 'Chronicle' }
+            : commsKey.includes('logbook')
+              ? { messages: 'Letters', contacts: 'Crew & NPCs', scanner: 'Rumors', chronicle: 'Logbook' }
+              : { messages: 'Notes', contacts: 'NPCs', scanner: 'Rumors', chronicle: 'Chronicle' };
+
   const tabs: Array<{ id: JournalSubtab; label: string; icon: React.ReactNode }> = [
-    { id: 'messages', label: `Notes (${campaign.messages.length})`, icon: <Mail className="w-3.5 h-3.5" /> },
-    { id: 'contacts', label: `NPCs (${campaign.npcs.length})`, icon: <Users className="w-3.5 h-3.5" /> },
-    { id: 'scanner', label: `Rumors (${campaign.scanner.length})`, icon: <Radio className="w-3.5 h-3.5" /> },
-    { id: 'chronicle', label: 'Chronicle', icon: <BookOpen className="w-3.5 h-3.5" /> },
+    { id: 'messages', label: `${labels.messages} (${campaign.messages.length})`, icon: <Mail className="w-3.5 h-3.5" /> },
+    { id: 'contacts', label: `${labels.contacts} (${campaign.npcs.length})`, icon: <Users className="w-3.5 h-3.5" /> },
+    { id: 'scanner', label: `${labels.scanner} (${campaign.scanner.length})`, icon: <Radio className="w-3.5 h-3.5" /> },
+    { id: 'chronicle', label: labels.chronicle, icon: <BookOpen className="w-3.5 h-3.5" /> },
   ];
 
   return (

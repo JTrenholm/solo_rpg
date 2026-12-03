@@ -1,8 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createStarterCampaign, defaultSettings, THEME_PRESETS, WORLD_TEMPLATES } from './defaults';
-import { resolveActivePalette } from './storage';
 import {
+  createStarterCampaign,
+  DEFAULT_RULES_MD,
+  defaultSettings,
+  THEME_PRESETS,
+  WORLD_TEMPLATES,
+} from './defaults';
+import { classifyApiError } from './gmClient';
+import { resolveActivePalette, validateBackupPayload } from './storage';
+import {
+  adaptRulesIfAutoManaged,
+  contrastRatio,
+  ensureWcagThemePalette,
   inferHudConfigForGenre,
   inferSceneMood,
   inferWorldGenre,
@@ -129,3 +139,125 @@ test('inferHudConfigForGenre returns distinct genre-appropriate labels', () => {
   assert.equal(inferHudConfigForGenre('noir').currency1Symbol, '$');
   assert.equal(inferHudConfigForGenre('fantasy').currency1Label, 'Gold');
 });
+
+test('ensureWcagThemePalette sanitizes low-contrast AI palettes to WCAG AA/AAA ratios', () => {
+  const lowContrast = {
+    ...THEME_PRESETS.universal,
+    bg: '#101218',
+    surface: '#141821',
+    text: '#222630',
+    accent: '#1e2230',
+  };
+  const safe = ensureWcagThemePalette(lowContrast, THEME_PRESETS.universal);
+  assert.ok(
+    contrastRatio(safe.text, safe.surface) >= 7.0,
+    `Expected text contrast >= 7.0, got ${contrastRatio(safe.text, safe.surface)}`
+  );
+  assert.ok(
+    contrastRatio(safe.accent, safe.surface) >= 4.5,
+    `Expected accent contrast >= 4.5, got ${contrastRatio(safe.accent, safe.surface)}`
+  );
+});
+
+test('validateBackupPayload rejects malformed objects and migrates valid single & full backups', () => {
+  const invalid = validateBackupPayload({ foo: 'bar' });
+  assert.equal(invalid.ok, false);
+  assert.ok(invalid.error);
+
+  const starter = createStarterCampaign(1);
+  const singleRes = validateBackupPayload({ ...starter, schemaVersion: 1 });
+  assert.equal(singleRes.ok, true);
+  assert.equal(singleRes.kind, 'single');
+  assert.equal(singleRes.singleCampaign?.schemaVersion, 2);
+
+  const fullRes = validateBackupPayload({
+    schemaVersion: 1,
+    type: 'solo_rpg_full_backup',
+    exportedAt: new Date().toISOString(),
+    settings: { fallbackTheme: 'cyber' },
+    slots: [starter],
+  });
+  assert.equal(fullRes.ok, true);
+  assert.equal(fullRes.kind, 'full');
+  assert.equal(fullRes.slots?.length, 1);
+  assert.equal(fullRes.slots?.[0].schemaVersion, 2);
+});
+
+test('inferSceneMood never gets stuck on stale firelight, stealth, or ended combat', () => {
+  const fantasyMd = getTemplate('brindleford').worldMd;
+  const starter = createStarterCampaign(1);
+
+  // Morning at "The Rusty Lantern" (08:30 AM) should be calm Dawn Light, NOT stuck in firelight
+  const morningMood = inferSceneMood(starter, fantasyMd, 'auto');
+  assert.equal(morningMood.key, 'calm');
+  assert.equal(morningMood.timeOfDay, 'dawn');
+  assert.equal(morningMood.isAuto, true);
+
+  // An older stealth turn followed by a calm sunlit market turn must clear stealth immediately
+  starter.clock = { day: 1, minutes: 13 * 60 }; // 13:00
+  starter.chat = [
+    { id: '1', role: 'gm', text: 'You crouch in the shadows and sneak past the sentry.', time: 'D1 12:30' },
+    { id: '2', role: 'player', text: 'I walk back out to the sunny village market.', time: 'D1 12:45' },
+    { id: '3', role: 'gm', text: 'Bright afternoon sunlight warms the cobblestones as merchants call out.', time: 'D1 13:00' },
+  ];
+  const clearedStealth = inferSceneMood(starter, fantasyMd, 'auto');
+  assert.equal(clearedStealth.key, 'calm');
+  assert.equal(clearedStealth.timeOfDay, 'day');
+
+  // Combat triggers only while active, and clears as soon as combat ends
+  starter.combat.active = true;
+  assert.equal(inferSceneMood(starter, fantasyMd, 'auto').key, 'combat');
+  starter.combat.active = false;
+  assert.equal(inferSceneMood(starter, fantasyMd, 'auto').key, 'calm');
+});
+
+test('parseWorldGuideLocations parses free-form typed worlds, ### headings, custom currency signs, and adapts auto-managed rules', () => {
+  const modernTyped = `# REDLINE CHICAGO 1994
+Currency: Dollars ($)
+Secondary Currency: Favors (fav)
+Local Threat: Heat
+
+### Lower Wacker Tunnel
+Smuggler underpass beneath the downtown loop.
+
+### Union Station — Commuter hub, locker banks, transit police.
+### Navy Pier — Foggy boardwalk and late-night freight ferries.
+`;
+  const parsed = parseWorldGuideLocations(modernTyped);
+  assert.equal(parsed.worldName, 'REDLINE CHICAGO 1994');
+  assert.equal(parsed.hudConfig.currency1Label, 'Dollars');
+  assert.equal(parsed.hudConfig.currency1Symbol, '$');
+  assert.equal(parsed.hudConfig.localThreatLabel, 'Heat');
+  assert.equal(parsed.locations.length, 3);
+  assert.ok(parsed.manifest.map.length === 3);
+
+  // Default rules should auto-adapt currency to $ without touching custom user rules
+  const adapted = adaptRulesIfAutoManaged(
+    DEFAULT_RULES_MD,
+    parsed.worldName,
+    parsed.genre,
+    parsed.hudConfig
+  );
+  assert.equal(adapted.adapted, true);
+  assert.ok(adapted.rulesMd.includes('$'), 'Expected adapted default rules to include $ currency sign');
+  assert.ok(!adapted.rulesMd.includes('(gp)'), 'Expected adapted default rules to replace gp');
+
+  const customUserRules = `# MY CUSTOM HOUSE RULES\nRoll 3d6 under attribute. Currency is Bottlecaps.`;
+  const untouched = adaptRulesIfAutoManaged(
+    customUserRules,
+    parsed.worldName,
+    parsed.genre,
+    parsed.hudConfig
+  );
+  assert.equal(untouched.adapted, false);
+  assert.equal(untouched.rulesMd, customUserRules);
+});
+
+test('classifyApiError categorizes auth, rate_limit, network, and generic errors cleanly', () => {
+  assert.equal(classifyApiError(new Error('401 API_KEY_INVALID')).kind, 'auth');
+  assert.equal(classifyApiError(new Error('429 RESOURCE_EXHAUSTED quota exceeded')).kind, 'rate_limit');
+  assert.equal(classifyApiError(new Error('503 Service Unavailable')).kind, 'network');
+  assert.equal(classifyApiError(new Error('Something unusual happened')).kind, 'generic');
+});
+
+

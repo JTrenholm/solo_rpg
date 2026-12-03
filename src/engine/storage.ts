@@ -1,13 +1,23 @@
-import { defaultSettings, THEME_PRESETS } from './defaults';
+import { defaultSettings, MODEL_OPTIONS, THEME_PRESETS } from './defaults';
 import { ensureCampaignFields } from './rpgEngine';
-import type { AppSettings, Campaign, MoodLightingKey, ThemePalette } from './types';
-import { inferWorldTheme } from './worldAtmosphere';
+import {
+  CURRENT_SCHEMA_VERSION,
+  type AppSettings,
+  type Campaign,
+  type GeminiModelId,
+  type MoodLightingKey,
+  type ThemePalette,
+} from './types';
+import { ensureWcagThemePalette, inferWorldTheme } from './worldAtmosphere';
 
 const SETTINGS_KEY = 'solo_rpg_engine_settings_v2';
+const SELECTED_MODEL_KEY = 'solo_rpg_selected_model';
 const GEMINI_API_KEY_STORAGE = 'solo_rpg_gemini_api_key';
 const DB_NAME = 'SoloRpgEngineDB_v1';
 const STORE_NAME = 'slots';
 export const MAX_SLOTS = 3;
+
+const VALID_MODELS: GeminiModelId[] = MODEL_OPTIONS.map((m) => m.id);
 
 export function loadApiKey(): string {
   try {
@@ -45,6 +55,29 @@ export function hasApiKey(): boolean {
   return loadApiKey().length > 0;
 }
 
+export function loadSelectedModel(): GeminiModelId {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const saved = String(localStorage.getItem(SELECTED_MODEL_KEY) || '').trim() as GeminiModelId;
+      if (VALID_MODELS.includes(saved)) return saved;
+    }
+  } catch {
+    // ignore
+  }
+  return 'gemini-4-hydrogen';
+}
+
+export function saveSelectedModel(model: GeminiModelId): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (VALID_MODELS.includes(model)) {
+      localStorage.setItem(SELECTED_MODEL_KEY, model);
+    }
+  } catch {
+    // ignore
+  }
+}
+
 const VALID_MOODS: MoodLightingKey[] = [
   'auto',
   'off',
@@ -58,14 +91,22 @@ const VALID_MOODS: MoodLightingKey[] = [
 ];
 
 export function loadSettings(): AppSettings {
+  const def = defaultSettings();
   try {
-    const raw = localStorage.getItem(SETTINGS_KEY);
-    if (!raw) return defaultSettings();
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(SETTINGS_KEY) : null;
+    const standaloneModel = loadSelectedModel();
+    if (!raw) return { ...def, selectedModel: standaloneModel };
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
-    const def = defaultSettings();
+    const resolvedModel: GeminiModelId =
+      parsed.selectedModel && VALID_MODELS.includes(parsed.selectedModel)
+        ? parsed.selectedModel
+        : standaloneModel;
+
     return {
       ...def,
       ...parsed,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      selectedModel: resolvedModel,
       gmStyle:
         parsed.gmStyle && ['cinematic', 'gritty', 'rich'].includes(parsed.gmStyle)
           ? parsed.gmStyle
@@ -81,13 +122,18 @@ export function loadSettings(): AppSettings {
           : def.moodLighting,
     };
   } catch {
-    return defaultSettings();
+    return def;
   }
 }
 
 export function saveSettings(settings: AppSettings): void {
   try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    const payload: AppSettings = {
+      ...settings,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+    };
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(payload));
+    saveSelectedModel(payload.selectedModel);
   } catch {
     // ignore storage quota error
   }
@@ -104,7 +150,7 @@ export function resolveActivePalette(
     return fallback;
   }
   if (palette && palette.bg && palette.accent) {
-    return palette;
+    return ensureWcagThemePalette(palette, fallback);
   }
   if (worldMd || worldName) {
     return inferWorldTheme(worldMd || '', worldName || '');
@@ -132,8 +178,82 @@ export function applyTheme(
   root.setProperty('--danger', p.danger || fallback.danger);
   root.setProperty('--success', p.success || fallback.success);
   root.setProperty('--border', p.border || fallback.border);
+
+  // Dynamic font-family customization per campaign manifest fontStyle
+  if (p.fontStyle === 'serif') {
+    root.setProperty('--font-sans', '"Fraunces", Georgia, "Times New Roman", serif');
+    root.setProperty('--font-display', '"Fraunces", Georgia, serif');
+  } else if (p.fontStyle === 'mono') {
+    root.setProperty('--font-sans', '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace');
+    root.setProperty('--font-display', '"JetBrains Mono", ui-monospace, monospace');
+  } else {
+    root.setProperty('--font-sans', '"Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif');
+    root.setProperty('--font-display', '"Fraunces", Georgia, serif');
+  }
+
   const meta = document.getElementById('meta-theme-color');
   if (meta) meta.setAttribute('content', p.bg || fallback.bg);
+}
+
+export interface FullBackupPayload {
+  schemaVersion: number;
+  type: 'solo_rpg_full_backup';
+  exportedAt: string;
+  settings: Partial<AppSettings>;
+  slots: Campaign[];
+}
+
+export interface BackupValidationResult {
+  ok: boolean;
+  kind?: 'full' | 'single';
+  error?: string;
+  settings?: Partial<AppSettings>;
+  slots?: Campaign[];
+  singleCampaign?: Campaign;
+}
+
+export function validateBackupPayload(raw: unknown): BackupValidationResult {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, error: 'Save file must be a valid JSON object.' };
+  }
+  const obj = raw as Record<string, unknown>;
+
+  if (obj.type === 'solo_rpg_full_backup' && Array.isArray(obj.slots)) {
+    const validSlots: Campaign[] = [];
+    for (const s of obj.slots) {
+      if (s && typeof s === 'object' && 'character' in s && 'chat' in s) {
+        const migrated = ensureCampaignFields({
+          ...(s as Campaign),
+          schemaVersion: CURRENT_SCHEMA_VERSION,
+        });
+        if (migrated.slotId >= 1 && migrated.slotId <= MAX_SLOTS) {
+          validSlots.push(migrated);
+        }
+      }
+    }
+    if (validSlots.length === 0) {
+      return { ok: false, error: 'Backup contains no valid campaign slots.' };
+    }
+    return {
+      ok: true,
+      kind: 'full',
+      settings: obj.settings && typeof obj.settings === 'object' ? (obj.settings as Partial<AppSettings>) : undefined,
+      slots: validSlots,
+    };
+  }
+
+  if (obj.character && typeof obj.character === 'object' && Array.isArray(obj.chat)) {
+    const migrated = ensureCampaignFields({
+      ...(obj as unknown as Campaign),
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+    });
+    return { ok: true, kind: 'single', singleCampaign: migrated };
+  }
+
+  return {
+    ok: false,
+    error: 'Unrecognized save format. Expected a Solo Engine .json backup or campaign slot file.',
+  };
 }
 
 class CampaignDB {
@@ -162,7 +282,7 @@ class CampaignDB {
     if (!this.db) {
       const arr: Campaign[] = [];
       for (let i = 1; i <= MAX_SLOTS; i++) {
-        const raw = localStorage.getItem(`solo_rpg_slot_${i}`);
+        const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(`solo_rpg_slot_${i}`) : null;
         if (raw) {
           try {
             arr.push(ensureCampaignFields(JSON.parse(raw) as Campaign));
@@ -186,9 +306,17 @@ class CampaignDB {
 
   async put(record: Campaign): Promise<void> {
     await this.init();
-    const toSave = { ...record, updatedAt: Date.now() };
+    const toSave: Campaign = {
+      ...ensureCampaignFields(record),
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      updatedAt: Date.now(),
+    };
     if (!this.db) {
-      localStorage.setItem(`solo_rpg_slot_${record.slotId}`, JSON.stringify(toSave));
+      try {
+        localStorage.setItem(`solo_rpg_slot_${record.slotId}`, JSON.stringify(toSave));
+      } catch {
+        // ignore quota error in fallback
+      }
       return;
     }
     return new Promise((resolve, reject) => {
@@ -202,7 +330,11 @@ class CampaignDB {
   async remove(slotId: number): Promise<void> {
     await this.init();
     if (!this.db) {
-      localStorage.removeItem(`solo_rpg_slot_${slotId}`);
+      try {
+        localStorage.removeItem(`solo_rpg_slot_${slotId}`);
+      } catch {
+        // ignore
+      }
       return;
     }
     return new Promise((resolve) => {
@@ -212,15 +344,52 @@ class CampaignDB {
       tx.onerror = () => resolve();
     });
   }
+
+  async clearAll(): Promise<void> {
+    await this.init();
+    for (let i = 1; i <= MAX_SLOTS; i++) {
+      try {
+        localStorage.removeItem(`solo_rpg_slot_${i}`);
+      } catch {
+        // ignore
+      }
+    }
+    if (!this.db) return;
+    return new Promise((resolve) => {
+      const tx = this.db!.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  }
 }
 
 export const campaignDB = new CampaignDB();
+
+export async function buildEmergencyBackupPayload(): Promise<FullBackupPayload> {
+  const settings = loadSettings();
+  let slots: Campaign[] = [];
+  try {
+    slots = await campaignDB.getAll();
+  } catch {
+    slots = [];
+  }
+  return {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    type: 'solo_rpg_full_backup',
+    exportedAt: new Date().toISOString(),
+    settings,
+    slots,
+  };
+}
 
 let audioCtx: AudioContext | null = null;
 export function playSound(type: 'dice' | 'crit' | 'fail' | 'ping', enabled: boolean): void {
   if (!enabled || typeof window === 'undefined') return;
   try {
-    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!Ctx) return;
     if (!audioCtx) audioCtx = new Ctx();
     if (audioCtx.state === 'suspended') audioCtx.resume();

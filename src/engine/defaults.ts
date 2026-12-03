@@ -1,4 +1,33 @@
-import type { AppSettings, Campaign, GmStyleKey, ThemePalette } from './types';
+import {
+  CURRENT_SCHEMA_VERSION,
+  type AppSettings,
+  type Campaign,
+  type GeminiModelId,
+  type GmStyleKey,
+  type ThemePalette,
+} from './types';
+
+export const MODEL_OPTIONS: Array<{
+  id: GeminiModelId;
+  label: string;
+  tier: string;
+}> = [
+  {
+    id: 'gemini-4-hydrogen',
+    label: 'Gemini 4 Flash (Hydrogen) — Free-tier friendly (Default)',
+    tier: 'Free-tier friendly',
+  },
+  {
+    id: 'gemini-3.1-flash-lite',
+    label: 'Gemini 3.1 Flash-Lite — Fast & lightweight',
+    tier: 'Fast / Lightweight',
+  },
+  {
+    id: 'gemini-4-argon',
+    label: 'Gemini 4 Argon — Paid frontier reasoning',
+    tier: 'Paid Frontier',
+  },
+];
 
 export const DEFAULT_RULES_MD = `# CLASSIC DUNGEON CRAWL: SIMPLE SOLO RPG RULES
 A fast, classic D&D-inspired dungeon delving ruleset built for exploration, traps, clever tactics, treasure hunting, and smooth d100 rolls.
@@ -271,6 +300,8 @@ export const VIBE_CHIPS = [
 
 export function defaultSettings(): AppSettings {
   return {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    selectedModel: 'gemini-4-hydrogen',
     gmStyle: 'cinematic',
     thinkingDepth: 'LOW',
     autoHighCombat: true,
@@ -290,6 +321,7 @@ export function defaultSettings(): AppSettings {
 export function createStarterCampaign(slotId = 1): Campaign {
   const now = Date.now();
   return {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
     slotId,
     status: 'ALIVE',
     createdAt: now,
@@ -297,6 +329,9 @@ export function createStarterCampaign(slotId = 1): Campaign {
     turnCount: 0,
     lastCompressedTurn: 0,
     worldName: 'Brindleford & The Sunken Keep',
+    rulesMd: DEFAULT_RULES_MD,
+    worldMd: DEFAULT_WORLD_MD,
+    manifest: null,
     sessionTheme: null,
     hudConfig: {
       currency1Label: 'Gold',

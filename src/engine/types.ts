@@ -1,3 +1,12 @@
+export const CURRENT_SCHEMA_VERSION = 2;
+
+export type ThemeFontStyle = 'serif' | 'sans' | 'mono';
+
+export type GeminiModelId =
+  | 'gemini-4-hydrogen'
+  | 'gemini-3.1-flash-lite'
+  | 'gemini-4-argon';
+
 export interface ThemePalette {
   name: string;
   bg: string;
@@ -11,6 +20,32 @@ export interface ThemePalette {
   danger: string;
   success: string;
   border: string;
+  fontStyle?: ThemeFontStyle;
+}
+
+export interface CampaignManifest {
+  worldName: string;
+  theme: {
+    bg: string;
+    surface: string;
+    text: string;
+    accent: string;
+    danger: string;
+    fontStyle: ThemeFontStyle;
+  };
+  hudConfig: HudConfig;
+  map: Array<{
+    id: string;
+    name: string;
+    x: number;
+    y: number;
+    connections: string[];
+    status: string;
+    description: string;
+    faction?: string;
+    threat?: number;
+    pois?: string[];
+  }>;
 }
 
 export interface HudConfig {
@@ -85,6 +120,8 @@ export interface LocationNode {
   id: string;
   name: string;
   subtitle: string;
+  description?: string;
+  status?: string;
   x: number;
   y: number;
   faction: string;
@@ -231,6 +268,7 @@ export interface GameClock {
 }
 
 export interface Campaign {
+  schemaVersion?: number;
   slotId: number;
   status: 'ALIVE' | 'DEAD';
   createdAt: number;
@@ -238,6 +276,9 @@ export interface Campaign {
   turnCount: number;
   lastCompressedTurn: number;
   worldName: string;
+  rulesMd?: string;
+  worldMd?: string;
+  manifest?: CampaignManifest | null;
   sessionTheme: ThemePalette | null;
   hudConfig: HudConfig;
   character: CharacterSheet;
@@ -358,6 +399,8 @@ export type GmStyleKey = 'cinematic' | 'gritty' | 'rich';
 export type ThinkingDepth = 'LOW' | 'MEDIUM' | 'HIGH';
 
 export interface AppSettings {
+  schemaVersion?: number;
+  selectedModel: GeminiModelId;
   gmStyle: GmStyleKey;
   thinkingDepth: ThinkingDepth;
   autoHighCombat: boolean;

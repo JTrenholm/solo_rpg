@@ -16,6 +16,7 @@ import { JournalView } from './components/JournalView';
 import { MapView } from './components/MapView';
 import {
   ApiKeySetupModal,
+  ConfirmModal,
   CreatorModal,
   DeathModal,
   QuickStatModal,
@@ -26,12 +27,19 @@ import {
 import { MoodLightingLayer } from './components/MoodLightingLayer';
 import { PlayView } from './components/PlayView';
 import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
-import { createStarterCampaign, VIBE_CHIPS } from './engine/defaults';
 import {
+  createStarterCampaign,
+  DEFAULT_RULES_MD,
+  DEFAULT_WORLD_MD,
+  VIBE_CHIPS,
+} from './engine/defaults';
+import {
+  classifyApiError,
   MissingApiKeyError,
   requestCampaignBootstrap,
   requestChronicleCompress,
   requestGmTurn,
+  type PlayErrorInfo,
 } from './engine/gmClient';
 import {
   applyStateDeltas,
@@ -63,16 +71,27 @@ import {
   MAX_SLOTS,
   playSound,
   saveSettings,
+  validateBackupPayload,
   vibrate,
 } from './engine/storage';
-import type {
-  AppSettings,
-  Campaign,
-  DisplayRoll,
-  MoodLightingKey,
-  ThemePalette,
+import {
+  CURRENT_SCHEMA_VERSION,
+  type AppSettings,
+  type Campaign,
+  type CampaignManifest,
+  type DisplayRoll,
+  type GeminiModelId,
+  type MoodLightingKey,
+  type ThemePalette,
 } from './engine/types';
-import { inferSceneMood, parseWorldGuideLocations } from './engine/worldAtmosphere';
+import {
+  adaptRulesIfAutoManaged,
+  buildManifestFromParsed,
+  ensureWcagThemePalette,
+  inferSceneMood,
+  manifestToLocations,
+  parseWorldGuideLocations,
+} from './engine/worldAtmosphere';
 
 type MainTab = 'play' | 'map' | 'gear' | 'phone' | 'edit';
 type CompanionTab = 'map' | 'gear' | 'phone' | 'edit';
@@ -108,7 +127,7 @@ export default function App() {
   const [isBusy, setIsBusy] = useState(false);
   const [streamingText, setStreamingText] = useState('');
   const [streamingStatus, setStreamingStatus] = useState('');
-  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<PlayErrorInfo | null>(null);
   const lastFailedRef = useRef<{ text: string; opts?: { isRoll?: boolean; displayRoll?: DisplayRoll } } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -124,6 +143,13 @@ export default function App() {
   }>({ open: false, slotId: 1, legacy: null });
   const [quickStatField, setQuickStatField] = useState<QuickStatField | null>(null);
   const [deathOpen, setDeathOpen] = useState(false);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    tone: 'danger' | 'accent';
+    onConfirm: () => void;
+  } | null>(null);
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -164,19 +190,36 @@ export default function App() {
     };
   }, []);
 
-  // Apply dynamic world-reactive or preset theme
+  const activeWorldMd = campaign?.worldMd || settings.worldMd;
+
+  // Apply dynamic world-reactive, manifest-driven, or preset theme with WCAG enforcement
   useEffect(() => {
+    const manifestPalette: ThemePalette | null = campaign?.manifest?.theme
+      ? ensureWcagThemePalette({
+          name: campaign.manifest.worldName || campaign.worldName,
+          bg: campaign.manifest.theme.bg,
+          surface: campaign.manifest.theme.surface,
+          text: campaign.manifest.theme.text,
+          accent: campaign.manifest.theme.accent,
+          danger: campaign.manifest.theme.danger,
+          fontStyle: campaign.manifest.theme.fontStyle,
+        })
+      : null;
+    const sessionPalette = campaign?.sessionTheme
+      ? ensureWcagThemePalette(campaign.sessionTheme)
+      : manifestPalette;
+
     applyTheme(
-      campaign?.sessionTheme || null,
+      sessionPalette,
       settings,
-      settings.worldMd,
-      campaign?.worldName || detectActiveWorldTitle(settings.worldMd)
+      activeWorldMd,
+      campaign?.worldName || detectActiveWorldTitle(activeWorldMd)
     );
-  }, [campaign?.sessionTheme, campaign?.worldName, settings]);
+  }, [campaign?.sessionTheme, campaign?.manifest, campaign?.worldName, activeWorldMd, settings]);
 
   const moodInfo = useMemo(
-    () => inferSceneMood(campaign, settings.worldMd, settings.moodLighting),
-    [campaign, settings.worldMd, settings.moodLighting]
+    () => inferSceneMood(campaign, activeWorldMd, settings.moodLighting),
+    [campaign, activeWorldMd, settings.moodLighting]
   );
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
@@ -316,7 +359,10 @@ export default function App() {
   );
 
   const sendPlayerTurn = useCallback(
-    async (userText: string, opts?: { isRoll?: boolean; displayRoll?: DisplayRoll }) => {
+    async (
+      userText: string,
+      opts?: { isRoll?: boolean; displayRoll?: DisplayRoll; modelOverride?: GeminiModelId }
+    ) => {
       if (!campaign || isBusy) return;
       if (campaign.status === 'DEAD') {
         setDeathOpen(true);
@@ -406,7 +452,7 @@ export default function App() {
           ? `\nLORE:\n${relLore.map((l) => `• ${l.title}: ${l.summary}`).join('\n')}`
           : '';
         const extraWorld = compact
-          ? extractExtraWorldSnippet(settings.worldMd, 4000, working, trimmed)
+          ? extractExtraWorldSnippet(working.worldMd || settings.worldMd, 4000, working, trimmed)
           : '';
         const extraTxt = extraWorld ? `\nSCENE_WORLD_REF:\n${extraWorld}` : '';
         const liveJson = JSON.stringify(buildCompactStateSnapshot(working, compact));
@@ -421,6 +467,7 @@ export default function App() {
           systemInstruction: sysPrompt,
           messages,
           thinkingDepth: depth,
+          model: opts?.modelOverride || settings.selectedModel,
           stream: settings.streamEnabled,
           signal: ctrl.signal,
           onStreamText: (buf) => {
@@ -479,8 +526,8 @@ export default function App() {
         } else if (msg === 'CANCELLED' || (err instanceof DOMException && err.name === 'AbortError')) {
           showToast('Generation stopped.');
         } else {
-          lastFailedRef.current = { text: trimmed, opts };
-          setErrorBanner(msg);
+          lastFailedRef.current = { text: trimmed, opts: { isRoll: opts?.isRoll, displayRoll: opts?.displayRoll } };
+          setErrorBanner(classifyApiError(err));
         }
       } finally {
         setIsBusy(false);
@@ -558,11 +605,25 @@ export default function App() {
           userPrompt = `Convert these prior tabletop campaign notes into a clean active campaign JSON state matching the RULES and WORLD files. Preserve exact character stats, gear, money, NPCs, and current situation, and write a brief SECOND-PERSON recap opening scene ready for the player's next move.\n\nPRIOR NOTES:\n${payload.importNotes}`;
         }
 
-        const sysPrompt = `You are a tabletop RPG campaign initializer. ${BOOTSTRAP_JSON_CONTRACT}\n\n--- RULES ---\n${trimClean(settings.rulesMd, 6000)}\n\n--- WORLD ---\n${trimClean(settings.worldMd, 7000)}`;
-        const { rawText, usedModel } = await requestCampaignBootstrap(sysPrompt, userPrompt);
+        const parsedGuide = parseWorldGuideLocations(settings.worldMd, settings.rulesMd);
+        const adaptedRules = adaptRulesIfAutoManaged(
+          settings.rulesMd,
+          parsedGuide.worldName,
+          parsedGuide.genre,
+          parsedGuide.hudConfig
+        ).rulesMd;
+
+        const sysPrompt = `You are a tabletop RPG campaign initializer. ${BOOTSTRAP_JSON_CONTRACT}\n\nWORLD CURRENCY & HUD GUIDE: Primary currency is ${parsedGuide.hudConfig.currency1Label} (${parsedGuide.hudConfig.currency1Symbol}), Secondary currency is ${parsedGuide.hudConfig.currency2Label} (${parsedGuide.hudConfig.currency2Symbol}), Local threat is ${parsedGuide.hudConfig.localThreatLabel}, Comms tab is ${parsedGuide.hudConfig.commsLabel}.\n\n--- RULES ---\n${trimClean(adaptedRules, 6000)}\n\n--- WORLD ---\n${trimClean(settings.worldMd, 7000)}`;
+        const { rawText, usedModel } = await requestCampaignBootstrap(
+          sysPrompt,
+          userPrompt,
+          settings.selectedModel
+        );
         const data = safeParseJson<Record<string, unknown>>(rawText);
 
         const camp = buildEmptyCampaign(creatorState.slotId);
+        camp.rulesMd = adaptedRules;
+        camp.worldMd = settings.worldMd;
         if (creatorState.legacy) {
           camp.graveyard = [
             ...(creatorState.legacy.graveyard || []),
@@ -571,13 +632,53 @@ export default function App() {
           camp.chronicle = [...(creatorState.legacy.chronicle || [])];
         }
 
-        camp.worldName = String(data.worldName || detectActiveWorldTitle(settings.worldMd));
-        if (data.sessionTheme && typeof data.sessionTheme === 'object') {
-          camp.sessionTheme = data.sessionTheme as ThemePalette;
+        const rawManifest =
+          data.manifest && typeof data.manifest === 'object'
+            ? (data.manifest as Partial<CampaignManifest>)
+            : null;
+
+        camp.worldName = String(
+          rawManifest?.worldName || data.worldName || parsedGuide.worldName
+        ).trim();
+
+        const rawThemeObj =
+          rawManifest?.theme && typeof rawManifest.theme === 'object'
+            ? rawManifest.theme
+            : data.sessionTheme && typeof data.sessionTheme === 'object'
+              ? (data.sessionTheme as Partial<ThemePalette>)
+              : null;
+
+        camp.sessionTheme = rawThemeObj
+          ? ensureWcagThemePalette({
+              ...parsedGuide.theme,
+              ...(rawThemeObj as Partial<ThemePalette>),
+              name: camp.worldName,
+            })
+          : parsedGuide.theme;
+
+        const rawHud =
+          rawManifest?.hudConfig && typeof rawManifest.hudConfig === 'object'
+            ? rawManifest.hudConfig
+            : data.hudConfig && typeof data.hudConfig === 'object'
+              ? (data.hudConfig as Partial<Campaign['hudConfig']>)
+              : null;
+
+        camp.hudConfig = {
+          ...parsedGuide.hudConfig,
+          ...(rawHud || {}),
+        };
+        // Guard against AI accidentally defaulting non-fantasy worlds back to fantasy gold
+        if (
+          parsedGuide.hudConfig.currency1Symbol !== 'gp' &&
+          (camp.hudConfig.currency1Symbol === 'gp' ||
+            camp.hudConfig.currency1Label.toLowerCase() === 'gold')
+        ) {
+          camp.hudConfig.currency1Label = parsedGuide.hudConfig.currency1Label;
+          camp.hudConfig.currency1Symbol = parsedGuide.hudConfig.currency1Symbol;
+          camp.hudConfig.currency2Label = parsedGuide.hudConfig.currency2Label;
+          camp.hudConfig.currency2Symbol = parsedGuide.hudConfig.currency2Symbol;
         }
-        if (data.hudConfig && typeof data.hudConfig === 'object') {
-          camp.hudConfig = { ...camp.hudConfig, ...(data.hudConfig as Partial<Campaign['hudConfig']>) };
-        }
+
         if (data.character && typeof data.character === 'object') {
           camp.character = { ...camp.character, ...(data.character as Partial<Campaign['character']>) };
           if (!Array.isArray(camp.character.skills)) camp.character.skills = [];
@@ -597,11 +698,16 @@ export default function App() {
             notes: String(it.notes || ''),
           }));
         }
-        if (Array.isArray(data.locations)) {
+
+        if (Array.isArray(rawManifest?.map) && rawManifest.map.length > 0) {
+          camp.locations = manifestToLocations(rawManifest.map, parsedGuide.genre);
+        } else if (Array.isArray(data.locations) && data.locations.length > 0) {
           camp.locations = data.locations.map((l: Record<string, unknown>, i: number) => ({
             id: String(l.id || `loc_${i + 1}`),
             name: String(l.name || `Zone ${i + 1}`),
-            subtitle: String(l.subtitle || ''),
+            subtitle: String(l.subtitle || l.description || ''),
+            description: String(l.description || l.subtitle || ''),
+            status: String(l.status || 'Explorable'),
             x: clamp(Number(l.x) || 20 + (i % 3) * 30, 12, 88),
             y: clamp(Number(l.y) || 20 + Math.floor(i / 3) * 24, 10, 52),
             faction: String(l.faction || 'Neutral'),
@@ -610,10 +716,23 @@ export default function App() {
             connections: Array.isArray(l.connections) ? (l.connections as string[]) : [],
             pois: Array.isArray(l.pois) ? (l.pois as string[]) : [],
           }));
+        } else if (parsedGuide.locations.length > 0) {
+          camp.locations = parsedGuide.locations;
         }
+
         if (camp.locations.length && !camp.locations.some((l) => l.id === camp.character.locationId)) {
           camp.character.locationId = camp.locations[0].id;
         }
+        if (camp.locations.length && !camp.locations.some((l) => l.id === camp.character.transportLocationId)) {
+          camp.character.transportLocationId = camp.character.locationId || camp.locations[0].id;
+        }
+
+        camp.manifest = buildManifestFromParsed(
+          camp.worldName,
+          camp.sessionTheme || parsedGuide.theme,
+          camp.hudConfig,
+          camp.locations
+        );
         if (Array.isArray(data.npcs)) {
           camp.npcs = data.npcs.map((n: Record<string, unknown>) => ({
             id: uid('npc'),
@@ -678,7 +797,15 @@ export default function App() {
         setIsBusy(false);
       }
     },
-    [creatorState, isBusy, persistCampaign, settings.rulesMd, settings.worldMd, showToast]
+    [
+      creatorState,
+      isBusy,
+      persistCampaign,
+      settings.rulesMd,
+      settings.selectedModel,
+      settings.worldMd,
+      showToast,
+    ]
   );
 
   const handleWipeSlot = useCallback(
@@ -702,33 +829,28 @@ export default function App() {
   const handleImportBackup = useCallback(
     async (file: File) => {
       try {
-        const data = JSON.parse(await file.text()) as {
-          type?: string;
-          settings?: Partial<AppSettings>;
-          slots?: Campaign[];
-          character?: Campaign['character'];
-          chat?: Campaign['chat'];
-          slotId?: number;
-        };
-        if (data.type === 'solo_rpg_full_backup' && Array.isArray(data.slots)) {
-          if (data.settings) {
+        const parsed = JSON.parse(await file.text()) as unknown;
+        const validated = validateBackupPayload(parsed);
+        if (!validated.ok) {
+          throw new Error(validated.error || 'Unrecognized backup format.');
+        }
+
+        if (validated.kind === 'full' && validated.slots) {
+          if (validated.settings) {
             updateSettings({
-              rulesMd: data.settings.rulesMd || settings.rulesMd,
-              worldMd: data.settings.worldMd || settings.worldMd,
+              rulesMd: validated.settings.rulesMd || settings.rulesMd,
+              worldMd: validated.settings.worldMd || settings.worldMd,
             });
           }
           const nextMap: Record<number, Campaign> = { ...slots };
-          for (const s of data.slots) {
-            if (s.slotId >= 1 && s.slotId <= MAX_SLOTS) {
-              const clean = ensureCampaignFields(s);
-              nextMap[s.slotId] = clean;
-              await campaignDB.put(clean);
-            }
+          for (const clean of validated.slots) {
+            nextMap[clean.slotId] = clean;
+            await campaignDB.put(clean);
           }
           setSlots(nextMap);
           setActiveSlotId(Number(Object.keys(nextMap)[0]) || null);
           showToast('Full backup restored.');
-        } else if (data.character && data.chat) {
+        } else if (validated.kind === 'single' && validated.singleCampaign) {
           let targetSlot = activeSlotId || 1;
           for (let i = 1; i <= MAX_SLOTS; i++) {
             if (!slots[i]) {
@@ -736,13 +858,11 @@ export default function App() {
               break;
             }
           }
-          const imported = ensureCampaignFields({ ...(data as unknown as Campaign), slotId: targetSlot });
+          const imported = ensureCampaignFields({ ...validated.singleCampaign, slotId: targetSlot });
           await persistCampaign(imported);
           setActiveSlotId(targetSlot);
           setRosterOpen(false);
           showToast(`Imported save into Slot ${targetSlot}.`);
-        } else {
-          throw new Error('Unrecognized backup format.');
         }
       } catch (e) {
         showToast(`Import error: ${e instanceof Error ? e.message : 'invalid JSON'}`);
@@ -780,16 +900,31 @@ export default function App() {
   const handleSyncWorldToActive = useCallback(
     (worldMdOverride?: string) => {
       const md = worldMdOverride ?? settings.worldMd;
-      const parsed = parseWorldGuideLocations(md);
-      updateSettings({ allowSessionTheme: true });
+      const parsed = parseWorldGuideLocations(md, settings.rulesMd);
+      const { rulesMd: adaptedRules, adapted } = adaptRulesIfAutoManaged(
+        settings.rulesMd,
+        parsed.worldName,
+        parsed.genre,
+        parsed.hudConfig
+      );
+
+      const settingsPatch: Partial<AppSettings> = { allowSessionTheme: true };
+      if (adapted && adaptedRules !== settings.rulesMd) {
+        settingsPatch.rulesMd = adaptedRules;
+      }
+      updateSettings(settingsPatch);
+
       if (!activeSlotId) {
-        showToast(`World ready: ${parsed.worldName}`);
+        showToast(`World ready: ${parsed.worldName} (${parsed.hudConfig.currency1Symbol})`);
         return;
       }
       updateActiveCampaign((draft) => {
         draft.worldName = parsed.worldName;
+        draft.worldMd = md;
+        draft.rulesMd = adaptedRules;
         draft.sessionTheme = parsed.theme;
         draft.hudConfig = parsed.hudConfig;
+        draft.manifest = parsed.manifest;
         if (parsed.locations.length > 0) {
           draft.locations = parsed.locations;
           draft.character.locationId = parsed.locations[0].id;
@@ -797,18 +932,32 @@ export default function App() {
         }
       });
       showToast(
-        `Synced map & palette to ${parsed.worldName} (${parsed.locations.length || 'existing'} regions)`
+        `Synced ${parsed.worldName}: ${parsed.locations.length || 'existing'} regions · ${parsed.hudConfig.currency1Label} (${parsed.hudConfig.currency1Symbol})`
       );
     },
-    [activeSlotId, settings.worldMd, showToast, updateActiveCampaign, updateSettings]
+    [activeSlotId, settings.rulesMd, settings.worldMd, showToast, updateActiveCampaign, updateSettings]
   );
+
+  const handleResetAllSaves = useCallback(async () => {
+    for (let i = 1; i <= MAX_SLOTS; i++) {
+      await campaignDB.remove(i);
+    }
+    const starter = createStarterCampaign(1);
+    await campaignDB.put(starter);
+    setSlots({ 1: starter });
+    setActiveSlotId(1);
+    setErrorBanner(null);
+    setSettingsOpen(false);
+    setRosterOpen(false);
+    showToast('All local saves reset. Fresh starter campaign loaded in Slot 1.');
+  }, [showToast]);
 
   const renderCompanionContent = (tab: CompanionTab) => {
     if (tab === 'map') {
       return (
         <MapView
           campaign={campaign}
-          worldMd={settings.worldMd}
+          worldMd={activeWorldMd}
           onReturnPlay={() => setMobileTab('play')}
           onTravel={(locId) => {
             const target = campaign?.locations.find((l) => l.id === locId);
@@ -1021,13 +1170,41 @@ export default function App() {
                   setErrorBanner(null);
                   void sendPlayerTurn(retry.text, retry.opts);
                 }}
+                onOpenApiKeySettings={() => {
+                  setSettingsTab('ai');
+                  setSettingsOpen(true);
+                }}
+                onSwitchModelAndRetry={() => {
+                  updateSettings({ selectedModel: 'gemini-3.1-flash-lite' });
+                  showToast('Switched AI Director to Gemini 3.1 Flash-Lite.');
+                  const retry = lastFailedRef.current;
+                  setErrorBanner(null);
+                  if (retry) {
+                    void sendPlayerTurn(retry.text, {
+                      ...retry.opts,
+                      modelOverride: 'gemini-3.1-flash-lite',
+                    });
+                  }
+                }}
                 onDismissError={() => {
                   setErrorBanner(null);
                   lastFailedRef.current = null;
                 }}
                 onSendTurn={(txt, opts) => void sendPlayerTurn(txt, opts)}
                 onCancelGen={() => abortRef.current?.abort()}
-                onUndo={() => void handleUndo()}
+                onUndo={() => {
+                  setConfirmState({
+                    title: 'Undo Last Turn?',
+                    message:
+                      'This reverts the latest story beat and restores your previous character stats, gear, clock, and scene state.',
+                    confirmLabel: 'Undo Turn',
+                    tone: 'accent',
+                    onConfirm: () => {
+                      setConfirmState(null);
+                      void handleUndo();
+                    },
+                  });
+                }}
                 onReroll={() => void handleReroll()}
                 onCancelLockedRoll={() => {
                   updateActiveCampaign((d) => {
@@ -1185,6 +1362,7 @@ export default function App() {
         slotId={creatorState.slotId}
         legacyWorld={creatorState.legacy}
         worldMd={settings.worldMd}
+        selectedModel={settings.selectedModel}
         isBusy={isBusy}
         onClose={() => setCreatorState((prev) => ({ ...prev, open: false }))}
         onLaunch={(payload) => void handleLaunchCampaign(payload)}
@@ -1217,13 +1395,63 @@ export default function App() {
         onSyncWorldToActive={handleSyncWorldToActive}
         onExportFullBackup={() => {
           downloadJson(`solo_rpg_full_backup_${new Date().toISOString().slice(0, 10)}.json`, {
+            schemaVersion: CURRENT_SCHEMA_VERSION,
             type: 'solo_rpg_full_backup',
+            exportedAt: new Date().toISOString(),
             settings,
             slots: Object.values(slots),
           });
           showToast('Exported full backup.');
         }}
         onImportBackup={(f) => void handleImportBackup(f)}
+        onRequestResetWorld={() => {
+          setConfirmState({
+            title: 'Reset World Guide?',
+            message:
+              'Restore the default Brindleford & The Sunken Keep world guide? Any unsaved custom edits in the World Guide editor will be replaced.',
+            confirmLabel: 'Reset World Guide',
+            tone: 'danger',
+            onConfirm: () => {
+              setConfirmState(null);
+              const parsedDefault = parseWorldGuideLocations(DEFAULT_WORLD_MD, DEFAULT_RULES_MD);
+              const { rulesMd: adaptedRules } = adaptRulesIfAutoManaged(
+                settings.rulesMd,
+                parsedDefault.worldName,
+                parsedDefault.genre,
+                parsedDefault.hudConfig
+              );
+              updateSettings({ worldMd: DEFAULT_WORLD_MD, rulesMd: adaptedRules });
+              showToast('Restored default World Guide.');
+            },
+          });
+        }}
+        onRequestResetRules={() => {
+          setConfirmState({
+            title: 'Reset Rules File?',
+            message:
+              'Restore the default rules markdown? Any custom edits in the Rules File editor will be replaced.',
+            confirmLabel: 'Reset Rules',
+            tone: 'danger',
+            onConfirm: () => {
+              setConfirmState(null);
+              updateSettings({ rulesMd: DEFAULT_RULES_MD });
+              showToast('Restored default Rules file.');
+            },
+          });
+        }}
+        onRequestResetAllSaves={() => {
+          setConfirmState({
+            title: 'Reset All Local Saves?',
+            message:
+              'This permanently wipes all campaign slots stored in this browser and restores a fresh starter campaign in Slot 1. Export a backup first if you want to keep your progress.',
+            confirmLabel: 'Reset All Saves',
+            tone: 'danger',
+            onConfirm: () => {
+              setConfirmState(null);
+              void handleResetAllSaves();
+            },
+          });
+        }}
         onApiKeyChange={(hasKey) => setApiKeySaved(hasKey)}
         onToast={showToast}
       />
@@ -1267,6 +1495,16 @@ export default function App() {
           setDeathOpen(false);
           setCreatorState({ open: true, slotId: campaign.slotId, legacy: campaign });
         }}
+      />
+
+      <ConfirmModal
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ''}
+        message={confirmState?.message || ''}
+        confirmLabel={confirmState?.confirmLabel}
+        tone={confirmState?.tone}
+        onConfirm={() => confirmState?.onConfirm()}
+        onCancel={() => setConfirmState(null)}
       />
 
       {/* Toast Notification */}

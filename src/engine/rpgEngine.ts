@@ -23,8 +23,8 @@ Optional fields inside pending_roll (ONLY when an uncertain risky action needs a
 Optional fields inside state_deltas (include ONLY what actually changed this turn—ALL *_delta fields are RELATIVE changes, NEVER target totals):
 currency1_delta, currency1_reason, currency2_delta, currency2_reason, local_threat_delta (-2 to +2), major_threat_delta (-2 to +2), location_id, harm_tier (0-4), harm_tier_delta, tier_label, is_dead (bool), cause_of_death, injuries_add:[{name,tier,penaltyPct}], injuries_remove:[name], skill_changes:[{name,delta}], items_add:[{name,zoneIdx,concealed,qty,ammo,maxAmmo,notes}], items_remove:[name], items_ammo_delta:[{name,delta,setHot}], npcs_upsert:[{name,role,faction,trust_delta,status,location,notes}], messages_add:[{sender,text}], scanner_add:[{headline,detail}], jobs_upsert:[{title,client,locationId,pay,status}], locations_upsert:[{id,name,x,y,faction,threat,biome,elevationFt,poi_add}], combat:{active,range,cover,environment,enemies:[{name,status,distance}]}`;
 
-export const BOOTSTRAP_JSON_CONTRACT = `Return ONLY valid JSON:
-{"worldName":"","sessionTheme":{"name":"","bg":"#12100e","surface":"#1b1815","surfaceAlt":"#25201c","surfaceElev":"#2f2822","text":"#efe8dc","muted":"#a09280","accent":"#d97706","accent2":"#38bdf8","danger":"#ef4444","success":"#22c55e","border":"#3a3128"},"hudConfig":{"currency1Label":"Gold","currency1Symbol":"gp","currency2Label":"XP","currency2Symbol":"","localThreatLabel":"Danger","majorThreatLabel":"Doom","commsLabel":"Journal","zones":["Equipped","Backpack","Camp / Vault"]},"character":{"name":"","alias":"","tier":"Level 1","background":"","complication":"","currency1":25,"currency2":0,"localThreat":0,"majorThreat":0,"harmTier":0,"locationId":"loc_1","transportName":"","transportLocationId":"loc_1","skills":[{"name":"","value":40}],"injuries":[]},"inventory":[{"name":"","zoneIdx":0,"concealed":false,"qty":1,"ammo":null,"maxAmmo":null,"condition":"Good","hot":false,"notes":""}],"locations":[{"id":"loc_1","name":"","subtitle":"","x":30,"y":40,"faction":"","threat":1,"surveillance":"","connections":["loc_2"],"pois":[""]}],"npcs":[{"name":"","role":"","faction":"","trust":10,"status":"ALIVE","location":"","debt":"","notes":""}],"messages":[{"sender":"","text":""}],"scanner":[{"headline":"","detail":""}],"jobs":[{"title":"","client":"","locationId":"","pay":"","status":"ACTIVE","notes":""}],"openingChoices":["Bold first move","Clever/sneaky move","Social/gather info move"],"openingNarrative":"A punchy, immersive 2-3 paragraph opening scene strictly in SECOND PERSON (you/your) dropping the player right into an active moment with an NPC or immediate hook."}`;
+export const BOOTSTRAP_JSON_CONTRACT = `Return ONLY valid JSON matching the exact setting, currency, tone, and locations described in the RULES and WORLD files (never force fantasy terms into sci-fi/noir/modern/custom worlds):
+{"worldName":"","manifest":{"worldName":"","theme":{"bg":"#0c0e13","surface":"#141821","text":"#e8ecf2","accent":"#d97706","danger":"#ef4444","fontStyle":"sans"},"hudConfig":{"currency1Label":"Currency","currency1Symbol":"$","currency2Label":"Progress","currency2Symbol":"","localThreatLabel":"Threat","majorThreatLabel":"Crisis","commsLabel":"Journal","zones":["Equipped","Pack","Stash"]},"map":[{"id":"loc_1","name":"","x":25,"y":36,"connections":["loc_2"],"status":"Safe Hub","description":"","faction":"","threat":0,"pois":[""]}]},"sessionTheme":{"name":"","bg":"#0c0e13","surface":"#141821","surfaceAlt":"#1b212e","surfaceElev":"#222938","text":"#e8ecf2","muted":"#8b95a7","accent":"#d97706","accent2":"#38bdf8","danger":"#ef4444","success":"#22c55e","border":"#2a3242","fontStyle":"sans"},"hudConfig":{"currency1Label":"Currency","currency1Symbol":"$","currency2Label":"Progress","currency2Symbol":"","localThreatLabel":"Threat","majorThreatLabel":"Crisis","commsLabel":"Journal","zones":["Equipped","Pack","Stash"]},"character":{"name":"","alias":"","tier":"Tier 1","background":"","complication":"","currency1":25,"currency2":0,"localThreat":0,"majorThreat":0,"harmTier":0,"locationId":"loc_1","transportName":"","transportLocationId":"loc_1","skills":[{"name":"","value":40}],"injuries":[]},"inventory":[{"name":"","zoneIdx":0,"concealed":false,"qty":1,"ammo":null,"maxAmmo":null,"condition":"Good","hot":false,"notes":""}],"locations":[{"id":"loc_1","name":"","subtitle":"","x":25,"y":36,"faction":"","threat":1,"surveillance":"","connections":["loc_2"],"pois":[""]}],"npcs":[{"name":"","role":"","faction":"","trust":10,"status":"ALIVE","location":"","debt":"","notes":""}],"messages":[{"sender":"","text":""}],"scanner":[{"headline":"","detail":""}],"jobs":[{"title":"","client":"","locationId":"","pay":"","status":"ACTIVE","notes":""}],"openingChoices":["Bold first move","Clever/sneaky move","Social/gather info move"],"openingNarrative":"A punchy, immersive 2-3 paragraph opening scene strictly in SECOND PERSON (you/your) dropping the player right into an active moment with an NPC or immediate hook."}`;
 
 export function toFiniteInt(v: unknown): number | null {
   if (typeof v === 'number') {
@@ -387,28 +387,32 @@ export function resolvePendingRollFromSheet(
 
 export function buildEmptyCampaign(slotId: number): Campaign {
   return {
+    schemaVersion: 2,
     slotId,
     status: 'ALIVE',
     createdAt: Date.now(),
     updatedAt: Date.now(),
     turnCount: 0,
     lastCompressedTurn: 0,
-    worldName: 'Brindleford & The Sunken Keep',
+    worldName: 'Custom World',
+    rulesMd: '',
+    worldMd: '',
+    manifest: null,
     sessionTheme: null,
     hudConfig: {
-      currency1Label: 'Gold',
-      currency1Symbol: 'gp',
-      currency2Label: 'XP',
+      currency1Label: 'Currency',
+      currency1Symbol: '',
+      currency2Label: 'Progress',
       currency2Symbol: '',
-      localThreatLabel: 'Danger',
-      majorThreatLabel: 'Doom',
+      localThreatLabel: 'Threat',
+      majorThreatLabel: 'Crisis',
       commsLabel: 'Journal',
-      zones: ['Equipped', 'Backpack', 'Camp / Vault'],
+      zones: ['Equipped', 'Pack', 'Stash'],
     },
     character: {
       name: 'Unnamed',
       alias: '',
-      tier: 'Level 1',
+      tier: 'Tier 1',
       background: '',
       complication: '',
       currency1: 25,
@@ -444,6 +448,35 @@ export function buildEmptyCampaign(slotId: number): Campaign {
 }
 
 export function ensureCampaignFields(camp: Campaign): Campaign {
+  if (!camp.schemaVersion || camp.schemaVersion < 2) camp.schemaVersion = 2;
+  if (!camp.worldName) camp.worldName = 'Custom World';
+  if (!camp.hudConfig) {
+    camp.hudConfig = {
+      currency1Label: 'Currency',
+      currency1Symbol: '',
+      currency2Label: 'Progress',
+      currency2Symbol: '',
+      localThreatLabel: 'Threat',
+      majorThreatLabel: 'Crisis',
+      commsLabel: 'Journal',
+      zones: ['Equipped', 'Pack', 'Stash'],
+    };
+  }
+  if (!Array.isArray(camp.hudConfig.zones) || camp.hudConfig.zones.length < 3) {
+    camp.hudConfig.zones = ['Equipped', 'Pack', 'Stash'];
+  }
+  if (!camp.clock || typeof camp.clock.day !== 'number') camp.clock = { day: 1, minutes: 540 };
+  if (!camp.character) {
+    camp.character = buildEmptyCampaign(camp.slotId || 1).character;
+  }
+  if (!Array.isArray(camp.character.skills)) camp.character.skills = [];
+  if (!Array.isArray(camp.character.injuries)) camp.character.injuries = [];
+  if (!Array.isArray(camp.inventory)) camp.inventory = [];
+  if (!Array.isArray(camp.locations)) camp.locations = [];
+  if (!Array.isArray(camp.npcs)) camp.npcs = [];
+  if (!Array.isArray(camp.messages)) camp.messages = [];
+  if (!Array.isArray(camp.scanner)) camp.scanner = [];
+  if (!Array.isArray(camp.jobs)) camp.jobs = [];
   if (!camp.sceneState) camp.sceneState = { presentNpcs: [], objective: '', facts: [] };
   if (!Array.isArray(camp.suggestedChoices)) camp.suggestedChoices = [];
   if (!Array.isArray(camp.recentTransactions)) camp.recentTransactions = [];
@@ -451,6 +484,7 @@ export function ensureCampaignFields(camp: Campaign): Campaign {
   if (!Array.isArray(camp.lorebook)) camp.lorebook = [];
   if (!Array.isArray(camp.chronicle)) camp.chronicle = [];
   if (!Array.isArray(camp.graveyard)) camp.graveyard = [];
+  if (!Array.isArray(camp.chat)) camp.chat = [];
   if (!camp.combat) camp.combat = { active: false, range: '', cover: '', environment: '', enemies: [] };
   return camp;
 }
@@ -579,6 +613,12 @@ export function buildStaticSystemPrompt(camp: Campaign, settings: AppSettings): 
   const pcCall = camp.character.alias || pcName;
   const style = GM_STYLES[settings.gmStyle] || GM_STYLES.cinematic;
 
+  const effectiveRules = camp.rulesMd?.trim() ? camp.rulesMd : settings.rulesMd;
+  const effectiveWorld = camp.worldMd?.trim() ? camp.worldMd : settings.worldMd;
+  const c1Desc = camp.hudConfig.currency1Symbol
+    ? `${camp.hudConfig.currency1Label} (${camp.hudConfig.currency1Symbol})`
+    : camp.hudConfig.currency1Label;
+
   return `You are a charismatic, sharp-paced Tabletop Game Master running an unforgettable solo RPG using the RULES and WORLD below.
 
 GAMEPLAY CRAFT (MAKE IT FUN & ALIVE):
@@ -589,7 +629,7 @@ GAMEPLAY CRAFT (MAKE IT FUN & ALIVE):
 
 ENGINE LAWS:
 1. SECOND PERSON ONLY ("you", "your"). Never write "${pcName} does..." or control the player's words/thoughts. NPCs may call you "${pcCall}".
-2. CONTINUITY: Respect LIVE_STATE, recent chat, and scene facts. Update "scene" in state_deltas when NPCs/goals/facts change.
+2. CONTINUITY & SETTING FIDELITY: Respect LIVE_STATE, recent chat, and scene facts. Always use this world's currency (${c1Desc}), threat meter (${camp.hudConfig.localThreatLabel}), and terminology—never slip into mismatched genres. Update "scene" in state_deltas when NPCs/goals/facts change.
 3. ROLL LOCK: For genuinely risky/uncertain actions, describe the tense setup and emit pending_roll (target_pct 5-95) instead of auto-resolving. Do NOT ask for rolls on trivial actions (walking, chatting, buying normal goods).
 4. EXACT MATH: currency1_delta, currency2_delta, local_threat_delta, major_threat_delta, and harm_tier_delta are RELATIVE CHANGE ONLY—never emit a target total as a delta! Threat changes are normally -1, +1, or +2. Never double-pay (check recent_tx & done_jobs).
 5. FAIRNESS: Never spawn authorities accusing you of a crime unless you committed one or threat >= 2.
@@ -597,10 +637,10 @@ ENGINE LAWS:
 ${PROSE_STATE_CONTRACT}
 
 --- RULES ---
-${trimClean(settings.rulesMd, rulesCap)}
+${trimClean(effectiveRules, rulesCap)}
 
 --- WORLD ---
-${trimClean(settings.worldMd, worldCap)}`;
+${trimClean(effectiveWorld, worldCap)}`;
 }
 
 export function packRollingHistory(

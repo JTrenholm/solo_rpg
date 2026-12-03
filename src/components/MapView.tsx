@@ -198,6 +198,7 @@ function renderTerrainGlyph(g: TerrainGlyph) {
 
 export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onReturnPlay }) => {
   const [selectedId, setSelectedId] = useState<string>('');
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [selectedPoi, setSelectedPoi] = useState<string | null>(null);
   const [camera, setCamera] = useState<CameraState>({
     cx: MAP_WORLD_W * 0.5,
@@ -240,7 +241,12 @@ export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onR
 
   const atlas = useMemo(() => {
     if (!campaign || !campaign.locations.length) return null;
-    return buildTopoAtlas(campaign.worldName, campaign.locations, campaign.character.locationId, worldMd);
+    return buildTopoAtlas(
+      campaign.worldName,
+      campaign.locations,
+      campaign.character.locationId,
+      campaign.worldMd || worldMd
+    );
   }, [campaign, worldMd]);
 
   const focusPoint = useCallback((wx: number, wy: number, targetZoom?: number) => {
@@ -351,6 +357,34 @@ export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onR
 
   // Inverse scale factor so labels stay legible without bloating when zoomed in
   const invScale = 1 / Math.pow(camera.zoom, 0.58);
+
+  const hoveredLoc = hoveredId ? locById[hoveredId] || null : null;
+  const hoveredTopo = hoveredLoc ? atlas.locations[hoveredLoc.id] || null : null;
+  const hoveredScreenPos =
+    hoveredTopo && !isDragging
+      ? {
+          leftPct: clamp(((hoveredTopo.wx - vbX) / vbW) * 100, 14, 86),
+          topPct: clamp(((hoveredTopo.wy - vbY) / vbH) * 100, 18, 82),
+        }
+      : null;
+
+  const transportLegend =
+    atlas.genre === 'cyberpunk' || atlas.genre === 'noir'
+      ? 'Ride'
+      : atlas.genre === 'scifi'
+        ? 'Ship'
+        : atlas.genre === 'maritime'
+          ? 'Vessel'
+          : atlas.genre === 'wasteland'
+            ? 'Rig'
+            : 'Camp';
+  const questLegend =
+    atlas.genre === 'cyberpunk' || atlas.genre === 'scifi'
+      ? 'Contract'
+      : atlas.genre === 'noir'
+        ? 'Lead'
+        : 'Quest';
+  const stashLegend = campaign.hudConfig.zones?.[2] || 'Stash';
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button')) return;
@@ -791,9 +825,14 @@ export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onR
             const ringCol = THREAT_COLORS[clamp(loc.threat || 0, 0, 5)];
             const shortName = loc.name.length > 22 ? `${loc.name.slice(0, 21)}…` : loc.name;
 
+            const tooltipSummary = `${loc.name} · ${loc.status || loc.faction || 'Neutral'} · ${campaign.hudConfig.localThreatLabel} ${loc.threat || 0}/5${
+              loc.description || loc.subtitle ? ` — ${loc.description || loc.subtitle}` : ''
+            }`;
+
             return (
               <g
                 key={loc.id}
+                data-testid={`map-node-${loc.id}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   if (dragStateRef.current.moved) return;
@@ -803,6 +842,10 @@ export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onR
                   e.stopPropagation();
                   selectRegion(loc.id, true);
                 }}
+                onMouseEnter={() => setHoveredId(loc.id)}
+                onMouseLeave={() => setHoveredId((cur) => (cur === loc.id ? null : cur))}
+                onFocus={() => setHoveredId(loc.id)}
+                onBlur={() => setHoveredId((cur) => (cur === loc.id ? null : cur))}
                 className="cursor-pointer"
                 role="button"
                 tabIndex={0}
@@ -814,6 +857,7 @@ export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onR
                   }
                 }}
               >
+                <title>{tooltipSummary}</title>
                 {locHere && (
                   <circle
                     cx={topo.wx}
@@ -927,6 +971,49 @@ export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onR
           />
         </svg>
 
+        {/* Interactive Hover / Focus SVG Map Tooltip */}
+        {hoveredLoc && hoveredTopo && hoveredScreenPos && (
+          <div
+            data-testid="map-hover-tooltip"
+            role="tooltip"
+            style={{
+              left: `${hoveredScreenPos.leftPct}%`,
+              top: `${hoveredScreenPos.topPct}%`,
+            }}
+            className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-[calc(100%+14px)] w-56 max-w-[78%] rounded-xl bg-[var(--surface-elev)]/95 backdrop-blur-md border border-[var(--accent)]/60 px-3 py-2 shadow-2xl space-y-1"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[var(--text)] truncate">
+                {hoveredLoc.name}
+              </span>
+              <span
+                className={`font-mono-tab text-[10px] font-bold shrink-0 ${
+                  hoveredLoc.threat >= 3
+                    ? 'text-[var(--danger)]'
+                    : hoveredLoc.threat >= 2
+                      ? 'text-[var(--accent)]'
+                      : 'text-[var(--success)]'
+                }`}
+              >
+                {campaign.hudConfig.localThreatLabel} {hoveredLoc.threat || 0}/5
+              </span>
+            </div>
+            <div className="text-[10px] text-[var(--muted)] flex items-center justify-between gap-2">
+              <span className="truncate">
+                {hoveredLoc.id === campaign.character.locationId
+                  ? 'Current Location'
+                  : hoveredLoc.status || hoveredLoc.faction || 'Explorable'}
+              </span>
+              <span className="font-mono-tab shrink-0">{hoveredTopo.elevationDisplay}</span>
+            </div>
+            {(hoveredLoc.description || hoveredLoc.subtitle) && (
+              <p className="m-0 text-[11px] text-[var(--text)]/85 leading-snug line-clamp-2">
+                {hoveredLoc.description || hoveredLoc.subtitle}
+              </p>
+            )}
+          </div>
+        )}
+
         {/* Cartographic Compass Rose Overlay (Top-Left) */}
         <div
           aria-hidden="true"
@@ -1038,13 +1125,13 @@ export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onR
             <strong className="text-[var(--accent-2)]">●</strong> You
           </span>
           <span>
-            <strong className="text-[var(--success)]">▲</strong> Camp
+            <strong className="text-[var(--success)]">▲</strong> {transportLegend}
           </span>
           <span>
-            <strong className="text-[var(--accent)]">★</strong> Quest
+            <strong className="text-[var(--accent)]">★</strong> {questLegend}
           </span>
           <span>
-            <strong className="text-[#c084fc]">◆</strong> Vault
+            <strong className="text-[#c084fc]">◆</strong> {stashLegend}
           </span>
           <span>
             <strong className="text-[var(--accent-2)]">~</strong> {atlas.genreMeta.waterwayLegend}

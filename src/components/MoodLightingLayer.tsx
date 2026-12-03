@@ -112,10 +112,16 @@ export const MoodLightingLayer: React.FC<Props> = ({ mood }) => {
 
       {mood.key === 'calm' && (
         <div
-          className="absolute inset-0"
+          className="absolute inset-0 transition-all duration-700"
           style={{
             background:
-              'radial-gradient(ellipse 85% 42% at 50% -8%, rgba(255, 248, 232, 0.06) 0%, transparent 70%)',
+              mood.timeOfDay === 'night'
+                ? 'radial-gradient(ellipse 74% 72% at 50% 48%, rgba(56, 189, 248, 0.04) 0%, transparent 52%, rgba(2, 6, 18, 0.52) 100%)'
+                : mood.timeOfDay === 'dusk'
+                  ? 'radial-gradient(ellipse 90% 48% at 50% -6%, rgba(245, 158, 11, 0.14) 0%, rgba(168, 85, 247, 0.06) 44%, transparent 78%)'
+                  : mood.timeOfDay === 'dawn'
+                    ? 'radial-gradient(ellipse 88% 45% at 50% -8%, rgba(251, 191, 36, 0.10) 0%, rgba(56, 189, 248, 0.05) 48%, transparent 76%)'
+                    : 'radial-gradient(ellipse 85% 42% at 50% -8%, rgba(255, 248, 232, 0.07) 0%, transparent 70%)',
           }}
         />
       )}

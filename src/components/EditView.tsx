@@ -585,8 +585,8 @@ export const EditView: React.FC<Props> = ({
                 <div className="space-y-1 font-mono-tab text-xs text-[var(--muted)]">
                   {[...campaign.recentTransactions].reverse().map((tx, idx) => (
                     <div key={idx}>
-                      T{tx.turn} · {tx.kind.toUpperCase()} {tx.amount > 0 ? `+${tx.amount}` : tx.amount} (
-                      {tx.before}→{tx.after}) — {tx.reason}
+                      T{tx.turn} · {tx.kind === 'c1' ? h.currency1Label : h.currency2Label}{' '}
+                      {tx.amount > 0 ? `+${tx.amount}` : tx.amount} ({tx.before}→{tx.after}) — {tx.reason}
                     </div>
                   ))}
                 </div>
@@ -712,7 +712,7 @@ export const EditView: React.FC<Props> = ({
                         {loc.name}
                       </div>
                       <div className="text-xs text-[var(--muted)]">
-                        {loc.faction} · Threat {loc.threat}/5
+                        {loc.faction} · {h.localThreatLabel} {loc.threat}/5
                       </div>
                     </div>
                     <button
@@ -738,7 +738,7 @@ export const EditView: React.FC<Props> = ({
           <>
             <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 space-y-3">
               <h3 className="text-sm font-semibold text-[var(--text)] m-0">
-                Quests ({campaign.jobs.length})
+                Quests &amp; Jobs ({campaign.jobs.length})
               </h3>
               <div className="grid grid-cols-3 gap-2">
                 <input

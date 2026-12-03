@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  CheckCircle2,
   Download,
   ExternalLink,
   Eye,
@@ -9,6 +11,7 @@ import {
   RefreshCw,
   Skull,
   Sparkles,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -16,6 +19,7 @@ import {
   DEFAULT_RULES_MD,
   DEFAULT_WORLD_MD,
   GM_STYLES,
+  MODEL_OPTIONS,
   QUICK_NAMES,
   THEME_PRESETS,
   VIBE_CHIPS,
@@ -27,10 +31,12 @@ import { clearApiKey, loadApiKey, MAX_SLOTS, saveApiKey } from '../engine/storag
 import type {
   AppSettings,
   Campaign,
+  GeminiModelId,
   GmStyleKey,
   MoodLightingKey,
   ThinkingDepth,
 } from '../engine/types';
+import { parseWorldGuideLocations } from '../engine/worldAtmosphere';
 import { PWAInstallButton } from './PWAInstallButton';
 
 /* --------------------------------------------------------------------------
@@ -248,6 +254,7 @@ interface CreatorModalProps {
   slotId: number;
   legacyWorld: Campaign | null;
   worldMd: string;
+  selectedModel?: GeminiModelId;
   isBusy: boolean;
   onClose: () => void;
   onLaunch: (payload: {
@@ -265,6 +272,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
   slotId,
   legacyWorld,
   worldMd,
+  selectedModel = 'gemini-4-hydrogen',
   isBusy,
   onClose,
   onLaunch,
@@ -279,6 +287,8 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
   if (!open) return null;
 
   const worldTitle = legacyWorld ? legacyWorld.worldName : detectActiveWorldTitle(worldMd);
+  const modelLabel =
+    MODEL_OPTIONS.find((m) => m.id === selectedModel)?.label.split('—')[0].trim() || 'Gemini';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
@@ -331,7 +341,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
           {mode === 'fresh' ? (
             <>
               <p className="m-0 text-xs text-[var(--muted)]">
-                World Guide: <strong className="text-[var(--accent)]">{worldTitle}</strong> — Gemini 4 will generate your skills, gear, map nodes, theme palette, and opening scene.
+                World Guide: <strong className="text-[var(--accent)]">{worldTitle}</strong> — {modelLabel} will generate your skills, gear, currency, map nodes, theme palette, and opening scene.
               </p>
 
               <div className="space-y-1.5">
@@ -455,13 +465,16 @@ interface SettingsModalProps {
   onSyncWorldToActive?: (worldMdOverride?: string) => void;
   onExportFullBackup: () => void;
   onImportBackup: (file: File) => void;
+  onRequestResetWorld?: () => void;
+  onRequestResetRules?: () => void;
+  onRequestResetAllSaves?: () => void;
   apiKeySaved?: boolean;
   onApiKeyChange?: (hasKey: boolean) => void;
   onToast: (msg: string) => void;
 }
 
 const MOOD_OPTIONS: Array<{ id: MoodLightingKey; label: string; hint: string }> = [
-  { id: 'auto', label: 'Auto (Reactive)', hint: 'Adapts to scene, time & world' },
+  { id: 'auto', label: 'Auto (Reactive)', hint: 'Adapts dynamically to the current turn, time & world' },
   { id: 'firelight', label: 'Firelight', hint: 'Warm hearth & night shadows' },
   { id: 'neon', label: 'Neon Glow', hint: 'Cyan & magenta city wash' },
   { id: 'stealth', label: 'Stealth', hint: 'Deep shadow vignette' },
@@ -485,14 +498,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSyncWorldToActive,
   onExportFullBackup,
   onImportBackup,
+  onRequestResetWorld,
+  onRequestResetRules,
+  onRequestResetAllSaves,
   onApiKeyChange,
   onToast,
 }) => {
   const [tab, setTab] = useState<'ai' | 'files' | 'theme' | 'backup'>(initialTab);
-  const [pingResult, setPingResult] = useState<string | null>(null);
+  const [pingResult, setPingResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [testingKey, setTestingKey] = useState(false);
   const [apiKeyDraft, setApiKeyDraft] = useState('');
   const [showKey, setShowKey] = useState(false);
+
+  const worldPreview = useMemo(
+    () => parseWorldGuideLocations(settings.worldMd, settings.rulesMd),
+    [settings.worldMd, settings.rulesMd]
+  );
 
   React.useEffect(() => {
     if (open) {
@@ -513,7 +534,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
     saveApiKey(trimmed);
     setApiKeyDraft(trimmed);
-    setPingResult('Saved locally in your browser.');
+    setPingResult({ ok: true, message: 'Saved locally in your browser.' });
     onApiKeyChange?.(true);
     onToast('Gemini API key saved locally.');
   };
@@ -521,7 +542,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleClearKey = () => {
     clearApiKey();
     setApiKeyDraft('');
-    setPingResult('API key cleared from this browser.');
+    setPingResult({ ok: false, message: 'API key cleared from this browser.' });
     onApiKeyChange?.(false);
     onToast('Gemini API key cleared.');
   };
@@ -529,14 +550,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const checkHealth = async () => {
     const keyToTest = apiKeyDraft.trim() || loadApiKey();
     if (!keyToTest) {
-      setPingResult('Enter and save a Gemini API key first.');
+      setPingResult({ ok: false, message: 'Enter or save a Gemini API key first.' });
       return;
     }
     setTestingKey(true);
-    setPingResult('Testing Gemini API key...');
+    setPingResult({ ok: true, message: 'Testing Gemini API key...' });
     try {
-      const result = await testGeminiApiKey(keyToTest);
-      setPingResult(result.message);
+      const result = await testGeminiApiKey(keyToTest, settings.selectedModel);
+      setPingResult({ ok: result.ok, message: result.message });
     } finally {
       setTestingKey(false);
     }
@@ -545,8 +566,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const uploadMd = (file: File, key: 'rulesMd' | 'worldMd') => {
     const reader = new FileReader();
     reader.onload = () => {
-      onUpdateSettings({ [key]: String(reader.result || '') });
-      onToast(`Loaded ${file.name}`);
+      const content = String(reader.result || '');
+      onUpdateSettings({ [key]: content });
+      if (key === 'worldMd' && hasActiveCampaign && onSyncWorldToActive) {
+        onSyncWorldToActive(content);
+      } else {
+        onToast(`Loaded ${file.name}`);
+      }
     };
     reader.readAsText(file);
   };
@@ -672,7 +698,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="min-h-[36px] px-3 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold inline-flex items-center gap-1.5 hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${testingKey ? 'animate-spin' : ''}`} aria-hidden="true" />
-                    <span>{testingKey ? 'Testing...' : 'Test'}</span>
+                    <span>{testingKey ? 'Testing...' : 'Test API Key'}</span>
                   </button>
                 </div>
 
@@ -692,8 +718,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </span>
                 </div>
 
-                {pingResult && <div className="text-xs font-mono-tab text-[var(--accent-2)]">{pingResult}</div>}
+                {pingResult && (
+                  <div
+                    role="status"
+                    data-testid="settings-ping-result"
+                    className={`rounded-lg px-2.5 py-1.5 text-xs font-mono-tab flex items-center gap-1.5 border ${
+                      pingResult.ok
+                        ? 'bg-[var(--success)]/10 border-[var(--success)]/40 text-[var(--success)]'
+                        : 'bg-[var(--danger)]/10 border-[var(--danger)]/40 text-[#fca5a5]'
+                    }`}
+                  >
+                    {pingResult.ok ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>{pingResult.message}</span>
+                  </div>
+                )}
               </div>
+
+              <label className="block space-y-1.5">
+                <span className="text-xs font-semibold text-[var(--muted)]">Gemini AI Model</span>
+                <select
+                  value={settings.selectedModel}
+                  data-testid="settings-model-select"
+                  onChange={(e) => onUpdateSettings({ selectedModel: e.target.value as GeminiModelId })}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)]"
+                >
+                  {MODEL_OPTIONS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
 
               <label className="block space-y-1.5">
                 <span className="text-xs font-semibold text-[var(--muted)]">GM Narration Style</span>
@@ -792,30 +851,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               {hasActiveCampaign && onSyncWorldToActive && (
-                <div className="rounded-xl bg-[var(--bg)] border border-[var(--accent)]/50 p-3 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-[var(--text)]">
-                      Apply World Guide to Active Campaign
+                <div className="rounded-xl bg-[var(--bg)] border border-[var(--accent)]/50 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[var(--text)]">
+                        Apply World Guide to Active Campaign
+                      </div>
+                      <div className="text-[11px] text-[var(--muted)] mt-0.5">
+                        Syncs map regions, currency ({worldPreview.hudConfig.currency1Label}{' '}
+                        {worldPreview.hudConfig.currency1Symbol || ''}), HUD labels, palette, and matching rules.
+                      </div>
                     </div>
-                    <div className="text-[11px] text-[var(--muted)] mt-0.5">
-                      Updates map regions, genre cartography, HUD labels, and reactive color palette immediately.
-                    </div>
+                    <button
+                      type="button"
+                      data-testid="sync-world-btn"
+                      onClick={() => onSyncWorldToActive(settings.worldMd)}
+                      className="min-h-[38px] px-3 rounded-xl bg-[var(--accent)] text-[#0b0d11] text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 shrink-0 cursor-pointer"
+                    >
+                      <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Sync World</span>
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    data-testid="sync-world-btn"
-                    onClick={() => onSyncWorldToActive(settings.worldMd)}
-                    className="min-h-[38px] px-3 rounded-xl bg-[var(--accent)] text-[#0b0d11] text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 shrink-0 cursor-pointer"
+                  <div
+                    data-testid="world-parse-preview"
+                    className="text-[11px] font-mono-tab text-[var(--accent-2)] pt-1.5 border-t border-[var(--border)] flex flex-wrap gap-x-3 gap-y-0.5"
                   >
-                    <Globe className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Sync Map</span>
-                  </button>
+                    <span>World: {worldPreview.worldName}</span>
+                    <span>Regions: {worldPreview.locations.length}</span>
+                    <span>
+                      Currency: {worldPreview.hudConfig.currency1Label}
+                      {worldPreview.hudConfig.currency1Symbol ? ` (${worldPreview.hudConfig.currency1Symbol})` : ''}
+                    </span>
+                    <span>Threat: {worldPreview.hudConfig.localThreatLabel}</span>
+                  </div>
                 </div>
               )}
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-[var(--muted)]">World Guide (Markdown)</span>
+                  <span className="text-xs font-semibold text-[var(--muted)]">World Guide (Markdown or Plain Text)</span>
                   <div className="flex gap-1.5">
                     <label className="min-h-[32px] px-2.5 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold inline-flex items-center cursor-pointer">
                       Upload .md
@@ -832,11 +906,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </label>
                     <button
                       type="button"
+                      data-testid="reset-world-md-btn"
                       onClick={() => {
-                        onUpdateSettings({ worldMd: DEFAULT_WORLD_MD });
-                        onToast('Restored default world guide.');
+                        if (onRequestResetWorld) {
+                          onRequestResetWorld();
+                        } else {
+                          onUpdateSettings({ worldMd: DEFAULT_WORLD_MD });
+                          onToast('Restored default world guide.');
+                        }
                       }}
-                      className="min-h-[32px] px-2.5 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold cursor-pointer"
+                      className="min-h-[32px] px-2.5 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold hover:border-[var(--danger)] cursor-pointer"
                     >
                       Reset
                     </button>
@@ -846,6 +925,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   aria-label="World Guide Markdown"
                   value={settings.worldMd}
                   onChange={(e) => onUpdateSettings({ worldMd: e.target.value })}
+                  placeholder="# WORLD GUIDE: My World\nCurrency: Dollars ($)\n## Locations\n1. Hub City (Safe Hub, Threat 0/5): Market, Docks."
                   className="w-full min-h-[150px] p-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] font-mono-tab text-xs text-[var(--text)]"
                 />
               </div>
@@ -869,11 +949,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </label>
                     <button
                       type="button"
+                      data-testid="reset-rules-md-btn"
                       onClick={() => {
-                        onUpdateSettings({ rulesMd: DEFAULT_RULES_MD });
-                        onToast('Restored default rules.');
+                        if (onRequestResetRules) {
+                          onRequestResetRules();
+                        } else {
+                          onUpdateSettings({ rulesMd: DEFAULT_RULES_MD });
+                          onToast('Restored default rules.');
+                        }
                       }}
-                      className="min-h-[32px] px-2.5 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold cursor-pointer"
+                      className="min-h-[32px] px-2.5 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold hover:border-[var(--danger)] cursor-pointer"
                     >
                       Reset
                     </button>
@@ -1011,22 +1096,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-4 space-y-3">
-                <div className="text-sm font-semibold text-[var(--text)]">Export & Restore Saves</div>
+                <div className="text-sm font-semibold text-[var(--text)]">Export &amp; Import Save (.json)</div>
                 <p className="m-0 text-xs text-[var(--muted)]">
-                  Download all 3 persistent campaign slots plus your custom Rules & World markdown as one portable JSON file.
+                  Download all 3 persistent campaign slots plus your custom Rules &amp; World files as one portable JSON save, or restore a previous backup.
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
+                    data-testid="settings-export-json-btn"
                     onClick={onExportFullBackup}
-                    className="min-h-[40px] px-4 rounded-xl bg-[var(--accent)] text-[#0b0d11] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[40px] px-4 rounded-xl bg-[var(--accent)] text-[#0b0d11] text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Export Full Backup</span>
+                    <span>Export Save (.json)</span>
                   </button>
-                  <label className="min-h-[40px] px-4 rounded-xl bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] inline-flex items-center gap-1.5 cursor-pointer">
+                  <label
+                    data-testid="settings-import-json-btn"
+                    className="min-h-[40px] px-4 rounded-xl bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
                     <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Import Backup</span>
+                    <span>Import Save (.json)</span>
                     <input
                       type="file"
                       accept=".json"
@@ -1040,6 +1129,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </label>
                 </div>
               </div>
+
+              {onRequestResetAllSaves && (
+                <div className="rounded-xl bg-[var(--bg)] border border-[var(--danger)]/40 p-4 space-y-2.5">
+                  <div className="text-sm font-semibold text-[var(--text)]">Reset Local Saves</div>
+                  <p className="m-0 text-xs text-[var(--muted)]">
+                    Clear all campaign slots and restore the starter adventure. Your API key is preserved.
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="settings-reset-all-btn"
+                    onClick={onRequestResetAllSaves}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-[var(--danger)]/15 border border-[var(--danger)]/50 text-xs font-semibold text-[#fca5a5] hover:bg-[var(--danger)]/25 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Reset All Saves</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1420,4 +1527,106 @@ export const ApiKeySetupModal: React.FC<ApiKeySetupModalProps> = ({
     </div>
   );
 };
+
+/* --------------------------------------------------------------------------
+   CONFIRMATION MODAL (Undo, Reset World/Rules, Reset Saves, Destructive Actions)
+   -------------------------------------------------------------------------- */
+export interface ConfirmModalProps {
+  open: boolean;
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  tone?: 'danger' | 'accent';
+  onConfirm: () => void;
+  onCancel: () => void;
+}
+
+export const ConfirmModal: React.FC<ConfirmModalProps> = ({
+  open,
+  title,
+  message,
+  confirmLabel = 'Confirm',
+  cancelLabel = 'Cancel',
+  tone = 'danger',
+  onConfirm,
+  onCancel,
+}) => {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCancel();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onCancel]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      data-testid="confirm-modal"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className={`w-full max-w-sm rounded-2xl bg-[var(--surface)] border overflow-hidden shadow-2xl ${
+          tone === 'danger' ? 'border-[var(--danger)]/60' : 'border-[var(--accent)]/60'
+        }`}
+      >
+        <div className="px-5 py-3.5 border-b border-[var(--border)] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle
+              className={`w-4 h-4 shrink-0 ${
+                tone === 'danger' ? 'text-[var(--danger)]' : 'text-[var(--accent)]'
+              }`}
+              aria-hidden="true"
+            />
+            <h2 className="font-display text-base font-semibold text-[var(--text)] m-0 truncate">
+              {title}
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onCancel}
+            aria-label="Close confirmation dialog"
+            className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--text)] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5">
+          <p className="m-0 text-sm text-[var(--text)]/90 leading-relaxed">{message}</p>
+        </div>
+
+        <div className="px-5 py-3 border-t border-[var(--border)] bg-[var(--surface-alt)] flex items-center justify-end gap-2">
+          <button
+            type="button"
+            data-testid="confirm-modal-cancel"
+            onClick={onCancel}
+            className="min-h-[38px] px-4 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)] cursor-pointer"
+          >
+            {cancelLabel}
+          </button>
+          <button
+            type="button"
+            data-testid="confirm-modal-confirm"
+            onClick={onConfirm}
+            className={`min-h-[38px] px-4 rounded-xl text-xs font-semibold cursor-pointer ${
+              tone === 'danger'
+                ? 'bg-[var(--danger)] text-white hover:opacity-90'
+                : 'bg-[var(--accent)] text-[#0b0d11] hover:opacity-90'
+            }`}
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 

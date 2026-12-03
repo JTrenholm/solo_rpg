@@ -1,11 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronRight,
   Dices,
   Flame,
+  KeyRound,
   MapPin,
   Moon,
+  RefreshCw,
   RotateCcw,
   Send,
   ShieldAlert,
@@ -15,6 +18,7 @@ import {
   Undo2,
   Zap,
 } from 'lucide-react';
+import type { PlayErrorInfo } from '../engine/gmClient';
 import { resolveD100Roll, rollDiceExpr } from '../engine/rpgEngine';
 import type { Campaign, DisplayRoll } from '../engine/types';
 import type { ActiveMoodInfo } from '../engine/worldAtmosphere';
@@ -30,10 +34,12 @@ interface Props {
   isBusy: boolean;
   streamingText: string;
   streamingStatus: string;
-  errorBanner: string | null;
+  errorBanner: PlayErrorInfo | null;
   moodInfo?: ActiveMoodInfo;
   onCycleMood?: () => void;
   onRetryFailed: () => void;
+  onOpenApiKeySettings: () => void;
+  onSwitchModelAndRetry: () => void;
   onDismissError: () => void;
   onSendTurn: (text: string, opts?: { isRoll?: boolean; displayRoll?: DisplayRoll }) => void;
   onCancelGen: () => void;
@@ -57,6 +63,8 @@ export const PlayView: React.FC<Props> = ({
   moodInfo,
   onCycleMood,
   onRetryFailed,
+  onOpenApiKeySettings,
+  onSwitchModelAndRetry,
   onDismissError,
   onSendTurn,
   onCancelGen,
@@ -264,11 +272,13 @@ export const PlayView: React.FC<Props> = ({
                 type="button"
                 data-testid="mood-lighting-btn"
                 onClick={onCycleMood}
-                title={`Mood lighting: ${moodInfo.label} (${moodInfo.sublabel}) — tap to switch`}
+                title={`Mood lighting (${moodInfo.isAuto ? 'Auto' : 'Pinned'}): ${moodInfo.label} — ${moodInfo.sublabel}. Tap to cycle.`}
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[11px] font-medium text-[var(--text)] hover:border-[var(--accent)] transition-colors cursor-pointer"
               >
                 {renderMoodIcon(moodInfo.key)}
-                <span className="hidden sm:inline whitespace-nowrap">{moodInfo.label}</span>
+                <span className="hidden sm:inline whitespace-nowrap">
+                  {moodInfo.isAuto ? moodInfo.label : `${moodInfo.label} · Pin`}
+                </span>
               </button>
             )}
             <button
@@ -457,25 +467,61 @@ export const PlayView: React.FC<Props> = ({
         <div ref={chatEndRef} />
       </div>
 
-      {/* Non-polluting Error Banner */}
+      {/* Actionable Error Banner */}
       {errorBanner && (
         <div
           role="alert"
-          className="mx-4 mb-2 rounded-xl bg-[var(--danger)]/12 border border-[var(--danger)]/50 px-3.5 py-2.5 text-xs space-y-2 shrink-0"
+          data-testid="play-error-banner"
+          className="mx-3 sm:mx-4 mb-2 rounded-xl bg-[var(--danger)]/12 border border-[var(--danger)]/55 px-3.5 py-3 text-xs space-y-2.5 shrink-0"
         >
-          <div className="text-[#fecaca] font-medium">{errorBanner}</div>
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-[var(--danger)] shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="min-w-0 space-y-0.5">
+              <div className="font-semibold text-[var(--text)]">{errorBanner.title}</div>
+              <div className="text-[var(--muted)] leading-relaxed break-words">{errorBanner.message}</div>
+            </div>
+          </div>
           <div className="flex flex-wrap gap-2">
+            {errorBanner.kind === 'auth' && (
+              <button
+                type="button"
+                data-testid="error-open-key-btn"
+                onClick={onOpenApiKeySettings}
+                className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[var(--accent)] text-[#0b0d11] font-semibold inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Open API Key Settings</span>
+              </button>
+            )}
+            {errorBanner.kind === 'rate_limit' && (
+              <button
+                type="button"
+                data-testid="error-switch-flash-lite-btn"
+                onClick={onSwitchModelAndRetry}
+                className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[var(--accent)] text-[#0b0d11] font-semibold inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer"
+              >
+                <Zap className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Switch to Flash-Lite &amp; Retry</span>
+              </button>
+            )}
             <button
               type="button"
+              data-testid="error-retry-btn"
               onClick={onRetryFailed}
-              className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[var(--accent)] text-[#0b0d11] font-semibold cursor-pointer"
+              className={`min-h-[36px] px-3 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                errorBanner.kind === 'auth' || errorBanner.kind === 'rate_limit'
+                  ? 'bg-[var(--surface-alt)] border border-[var(--border)] text-[var(--text)] hover:border-[var(--accent)]'
+                  : 'bg-[var(--accent)] text-[#0b0d11] hover:opacity-90'
+              }`}
             >
-              Retry Turn
+              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Retry Turn</span>
             </button>
             <button
               type="button"
+              data-testid="error-dismiss-btn"
               onClick={onDismissError}
-              className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-[var(--text)] font-medium cursor-pointer"
+              className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-[var(--muted)] hover:text-[var(--text)] font-medium cursor-pointer"
             >
               Dismiss
             </button>
