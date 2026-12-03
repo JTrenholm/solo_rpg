@@ -1,0 +1,1232 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Backpack,
+  BookOpen,
+  Compass,
+  Play,
+  Settings,
+  SlidersHorizontal,
+  User,
+  Users,
+} from 'lucide-react';
+import { EditView } from './components/EditView';
+import { GearView } from './components/GearView';
+import { JournalView } from './components/JournalView';
+import { MapView } from './components/MapView';
+import {
+  CreatorModal,
+  DeathModal,
+  QuickStatModal,
+  RosterModal,
+  SettingsModal,
+  type QuickStatField,
+} from './components/Modals';
+import { MoodLightingLayer } from './components/MoodLightingLayer';
+import { PlayView } from './components/PlayView';
+import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
+import { createStarterCampaign, VIBE_CHIPS } from './engine/defaults';
+import {
+  requestCampaignBootstrap,
+  requestChronicleCompress,
+  requestGmTurn,
+} from './engine/gmClient';
+import {
+  applyStateDeltas,
+  BOOTSTRAP_JSON_CONTRACT,
+  buildCompactStateSnapshot,
+  buildEmptyCampaign,
+  buildSlashCommandResponse,
+  buildStaticSystemPrompt,
+  clamp,
+  detectActiveWorldTitle,
+  ensureCampaignFields,
+  extractExtraWorldSnippet,
+  extractStreamingProse,
+  formatClock,
+  formatMoney,
+  packRollingHistory,
+  parseGameplayOutput,
+  resolvePendingRollFromSheet,
+  safeParseJson,
+  selectRelevantLore,
+  trimClean,
+  uid,
+} from './engine/rpgEngine';
+import {
+  applyTheme,
+  campaignDB,
+  loadSettings,
+  MAX_SLOTS,
+  playSound,
+  saveSettings,
+  vibrate,
+} from './engine/storage';
+import type {
+  AppSettings,
+  Campaign,
+  DisplayRoll,
+  MoodLightingKey,
+  ThemePalette,
+} from './engine/types';
+import { inferSceneMood, parseWorldGuideLocations } from './engine/worldAtmosphere';
+
+type MainTab = 'play' | 'map' | 'gear' | 'phone' | 'edit';
+type CompanionTab = 'map' | 'gear' | 'phone' | 'edit';
+
+const HARM_LABELS = ['OK', 'Scuffed', 'Wounded', 'Critical', 'DOWN'];
+const HARM_COLORS = [
+  'var(--success)',
+  'var(--accent)',
+  'var(--accent)',
+  'var(--danger)',
+  'var(--danger)',
+];
+
+function downloadJson(filename: string, data: unknown) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+export default function App() {
+  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [slots, setSlots] = useState<Record<number, Campaign>>({});
+  const [activeSlotId, setActiveSlotId] = useState<number | null>(null);
+  const [hydrated, setHydrated] = useState(false);
+
+  const [mobileTab, setMobileTab] = useState<MainTab>('play');
+  const [companionTab, setCompanionTab] = useState<CompanionTab>('map');
+
+  const [isBusy, setIsBusy] = useState(false);
+  const [streamingText, setStreamingText] = useState('');
+  const [streamingStatus, setStreamingStatus] = useState('');
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const lastFailedRef = useRef<{ text: string; opts?: { isRoll?: boolean; displayRoll?: DisplayRoll } } | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const [rosterOpen, setRosterOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<'ai' | 'files' | 'theme' | 'backup'>('ai');
+  const [creatorState, setCreatorState] = useState<{
+    open: boolean;
+    slotId: number;
+    legacy: Campaign | null;
+  }>({ open: false, slotId: 1, legacy: null });
+  const [quickStatField, setQuickStatField] = useState<QuickStatField | null>(null);
+  const [deathOpen, setDeathOpen] = useState(false);
+
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 3600);
+  }, []);
+
+  const campaign = activeSlotId ? slots[activeSlotId] || null : null;
+
+  // Hydrate slots from IndexedDB (auto-seed starter campaign on first visit)
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      const saved = await campaignDB.getAll();
+      if (!mounted) return;
+      if (saved.length === 0) {
+        const starter = createStarterCampaign(1);
+        await campaignDB.put(starter);
+        if (!mounted) return;
+        setSlots({ 1: starter });
+        setActiveSlotId(1);
+      } else {
+        const map: Record<number, Campaign> = {};
+        saved.forEach((s) => {
+          if (s && s.slotId) map[s.slotId] = ensureCampaignFields(s);
+        });
+        const sorted = Object.values(map).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        setSlots(map);
+        setActiveSlotId(sorted[0]?.slotId ?? null);
+      }
+      setHydrated(true);
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Apply dynamic world-reactive or preset theme
+  useEffect(() => {
+    applyTheme(
+      campaign?.sessionTheme || null,
+      settings,
+      settings.worldMd,
+      campaign?.worldName || detectActiveWorldTitle(settings.worldMd)
+    );
+  }, [campaign?.sessionTheme, campaign?.worldName, settings]);
+
+  const moodInfo = useMemo(
+    () => inferSceneMood(campaign, settings.worldMd, settings.moodLighting),
+    [campaign, settings.worldMd, settings.moodLighting]
+  );
+
+  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      saveSettings(next);
+      return next;
+    });
+  }, []);
+
+  const handleCycleMood = useCallback(() => {
+    const order: MoodLightingKey[] = [
+      'auto',
+      'firelight',
+      'neon',
+      'stealth',
+      'tense',
+      'combat',
+      'starlight',
+      'off',
+    ];
+    const idx = order.indexOf(settings.moodLighting);
+    const next = order[(idx + 1) % order.length];
+    updateSettings({ moodLighting: next });
+    showToast(`Mood lighting: ${next === 'auto' ? 'Auto (Reactive)' : next}`);
+  }, [settings.moodLighting, showToast, updateSettings]);
+
+  const persistCampaign = useCallback(async (next: Campaign) => {
+    const clean = ensureCampaignFields(next);
+    setSlots((prev) => ({ ...prev, [clean.slotId]: clean }));
+    try {
+      await campaignDB.put(clean);
+    } catch {
+      // ignore IndexedDB transient write failure
+    }
+  }, []);
+
+  const updateActiveCampaign = useCallback(
+    (updater: (draft: Campaign) => void) => {
+      if (!activeSlotId) return;
+      setSlots((prev) => {
+        const cur = prev[activeSlotId];
+        if (!cur) return prev;
+        const draft = ensureCampaignFields(JSON.parse(JSON.stringify(cur)) as Campaign);
+        updater(draft);
+        draft.updatedAt = Date.now();
+        void campaignDB.put(draft);
+        return { ...prev, [activeSlotId]: draft };
+      });
+    },
+    [activeSlotId]
+  );
+
+  const maybeCompressMemory = useCallback(
+    async (campSnapshot: Campaign, force = false) => {
+      const interval = settings.compactMode ? 6 : 10;
+      const playableTurns = campSnapshot.chat.filter(
+        (m) => m.role === 'gm' || m.role === 'player' || m.role === 'roll'
+      );
+      if (!force && (campSnapshot.turnCount - (campSnapshot.lastCompressedTurn || 0) < interval || playableTurns.length < 10)) {
+        return;
+      }
+      const keepRecent = settings.compactMode ? 6 : 12;
+      const sliceEnd = Math.max(0, playableTurns.length - keepRecent);
+      const olderChunk = force
+        ? playableTurns.slice(0, Math.max(2, playableTurns.length - 2))
+        : playableTurns.slice(Math.max(0, sliceEnd - 12), sliceEnd);
+      if (olderChunk.length < 2) {
+        if (force) showToast('Play a couple turns first before compressing.');
+        return;
+      }
+
+      const startTurn = (campSnapshot.lastCompressedTurn || 0) + 1;
+      const endTurn = Math.max(startTurn, campSnapshot.turnCount || 1);
+      const transcript = trimClean(
+        olderChunk.map((m) => `${m.role.toUpperCase()}: ${m.text}`).join('\n\n'),
+        6500
+      );
+
+      try {
+        const { rawText } = await requestChronicleCompress(
+          `Return ONLY valid JSON: {"chronicle_entry":"Exact 2-sentence canon summary preserving names, deals, injuries, and items.","lore_updates":[{"title":"","keywords":[""],"summary":""}],"npc_notes":[{"name":"","note":""}]}`,
+          `Compress turns ${startTurn}-${endTurn}:\n\n${transcript}`
+        );
+        const res = safeParseJson<{
+          chronicle_entry?: string;
+          lore_updates?: Array<{ title?: string; keywords?: string[]; summary?: string }>;
+          npc_notes?: Array<{ name?: string; note?: string }>;
+        }>(rawText);
+
+        if (res?.chronicle_entry) {
+          setSlots((prev) => {
+            const cur = prev[campSnapshot.slotId];
+            if (!cur) return prev;
+            const draft = ensureCampaignFields(JSON.parse(JSON.stringify(cur)) as Campaign);
+            draft.chronicle.push({
+              turnRange: `T${startTurn}-T${endTurn}`,
+              summary: res.chronicle_entry!,
+            });
+            draft.lastCompressedTurn = endTurn;
+
+            if (Array.isArray(res.lore_updates)) {
+              res.lore_updates.forEach((lu) => {
+                if (!lu?.title) return;
+                const idx = draft.lorebook.findIndex(
+                  (x) => x.title.toLowerCase() === lu.title!.toLowerCase()
+                );
+                const item = {
+                  id: uid('lore'),
+                  title: lu.title,
+                  keywords: lu.keywords || [lu.title],
+                  summary: lu.summary || '',
+                };
+                if (idx >= 0) draft.lorebook[idx] = item;
+                else draft.lorebook.push(item);
+              });
+            }
+
+            if (Array.isArray(res.npc_notes)) {
+              res.npc_notes.forEach((nn) => {
+                const npc = draft.npcs.find(
+                  (n) => n.name.toLowerCase() === (nn.name || '').toLowerCase()
+                );
+                if (npc && nn.note) npc.notes = nn.note;
+              });
+            }
+            void campaignDB.put(draft);
+            return { ...prev, [draft.slotId]: draft };
+          });
+          if (force) showToast('Chronicle updated.');
+        }
+      } catch (e) {
+        if (force) showToast(e instanceof Error ? e.message : 'Compression failed.');
+      }
+    },
+    [settings.compactMode, showToast]
+  );
+
+  const sendPlayerTurn = useCallback(
+    async (userText: string, opts?: { isRoll?: boolean; displayRoll?: DisplayRoll }) => {
+      if (!campaign || isBusy) return;
+      if (campaign.status === 'DEAD') {
+        setDeathOpen(true);
+        return;
+      }
+      const trimmed = userText.trim();
+      if (!trimmed) return;
+
+      const isRoll = Boolean(opts?.isRoll);
+      setErrorBanner(null);
+      lastFailedRef.current = null;
+
+      // Instant local slash commands
+      if (!isRoll && trimmed.startsWith('/')) {
+        const slashOut = buildSlashCommandResponse(campaign, trimmed);
+        if (slashOut) {
+          updateActiveCampaign((draft) => {
+            draft.chat.push({
+              id: uid('sys'),
+              role: 'system',
+              time: formatClock(draft.clock),
+              text: slashOut,
+            });
+          });
+          return;
+        }
+      }
+
+      // Snapshot for undo before mutating
+      const preSnapshot = JSON.parse(JSON.stringify(campaign)) as Campaign;
+      const undoEntry = { ...preSnapshot };
+      delete (undoEntry as Partial<Campaign>).undoStack;
+
+      const working = ensureCampaignFields(JSON.parse(JSON.stringify(campaign)) as Campaign);
+      working.undoStack.push(undoEntry);
+      if (working.undoStack.length > 10) working.undoStack.shift();
+
+      if (isRoll && opts?.displayRoll) {
+        working.pendingRoll = null;
+        working.chat.push({
+          id: uid('r'),
+          role: 'roll',
+          text: trimmed,
+          displayRoll: opts.displayRoll,
+          time: formatClock(working.clock),
+        });
+      } else {
+        working.chat.push({
+          id: uid('p'),
+          role: 'player',
+          text: trimmed,
+          time: formatClock(working.clock),
+        });
+      }
+      working.suggestedChoices = [];
+
+      await persistCampaign(working);
+      setIsBusy(true);
+      setStreamingText('');
+      setStreamingStatus('connecting...');
+
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      const t0 = performance.now();
+
+      try {
+        const compact = settings.compactMode;
+        const sysPrompt = buildStaticSystemPrompt(working, settings);
+        const playablePrior = working.chat
+          .filter((m) => m.role === 'gm' || m.role === 'player' || m.role === 'roll')
+          .slice(0, -1);
+        const history = packRollingHistory(playablePrior, compact ? 1600 : 4800);
+
+        const chronicleSlice = working.chronicle.slice(compact ? -5 : -12);
+        const chronTxt = chronicleSlice.length
+          ? `\nCHRONICLE:\n${chronicleSlice.map((c) => `[${c.turnRange}] ${c.summary}`).join('\n')}`
+          : '';
+        const relLore = selectRelevantLore(working, trimmed);
+        const loreTxt = relLore.length
+          ? `\nLORE:\n${relLore.map((l) => `• ${l.title}: ${l.summary}`).join('\n')}`
+          : '';
+        const extraWorld = compact
+          ? extractExtraWorldSnippet(settings.worldMd, 4000, working, trimmed)
+          : '';
+        const extraTxt = extraWorld ? `\nSCENE_WORLD_REF:\n${extraWorld}` : '';
+        const liveJson = JSON.stringify(buildCompactStateSnapshot(working, compact));
+
+        const finalUserMsg = `LIVE_STATE:${liveJson}${chronTxt}${loreTxt}${extraTxt}\n\nPLAYER_INPUT:\n${trimmed}\n\n[Narrate strictly in SECOND PERSON ("you"/"your"). Keep prose punchy and end with <<<STATE>>>...<<<END>>>.]`;
+        const messages = [...history, { role: 'user' as const, text: finalUserMsg }];
+
+        const depth =
+          settings.autoHighCombat && working.combat?.active ? 'MEDIUM' : settings.thinkingDepth;
+
+        const { rawText, usedModel, truncated } = await requestGmTurn({
+          systemInstruction: sysPrompt,
+          messages,
+          thinkingDepth: depth,
+          stream: settings.streamEnabled,
+          signal: ctrl.signal,
+          onStreamText: (buf) => {
+            const { prose, inStateBlock, isThinking } = extractStreamingProse(buf);
+            if (isThinking && !prose) {
+              setStreamingStatus('thinking...');
+              return;
+            }
+            if (prose) {
+              setStreamingText(prose);
+              setStreamingStatus(inStateBlock ? 'updating state...' : 'streaming...');
+            }
+          },
+        });
+
+        const elapsedSec = ((performance.now() - t0) / 1000).toFixed(1);
+        const parsed = parseGameplayOutput(rawText);
+        const { pills, gotMessage, diedCause } = applyStateDeltas(working, parsed.state_deltas);
+
+        if (gotMessage) {
+          playSound('ping', settings.soundEnabled);
+          vibrate([30, 40, 30], settings.hapticsEnabled);
+        }
+
+        if (parsed.pending_roll && parsed.pending_roll.skill && working.status === 'ALIVE') {
+          working.pendingRoll = resolvePendingRollFromSheet(parsed.pending_roll, working.character);
+          working.suggestedChoices = [];
+        } else {
+          working.pendingRoll = null;
+          working.suggestedChoices = Array.isArray(parsed.choices) ? parsed.choices.slice(0, 3) : [];
+        }
+
+        working.turnCount = (working.turnCount || 0) + 1;
+        working.chat.push({
+          id: uid('gm'),
+          role: 'gm',
+          text: parsed.narrative,
+          time: formatClock(working.clock),
+          model: usedModel,
+          elapsed: elapsedSec,
+          deltas: pills,
+          truncated,
+        });
+
+        await persistCampaign(working);
+        if (diedCause) setDeathOpen(true);
+        void maybeCompressMemory(working, false);
+      } catch (err) {
+        // Revert unfulfilled player turn so chat never gets polluted with half-turns
+        await persistCampaign(preSnapshot);
+        const msg = err instanceof Error ? err.message : 'Request failed.';
+        if (msg === 'CANCELLED' || (err instanceof DOMException && err.name === 'AbortError')) {
+          showToast('Generation stopped.');
+        } else {
+          lastFailedRef.current = { text: trimmed, opts };
+          setErrorBanner(msg);
+        }
+      } finally {
+        setIsBusy(false);
+        setStreamingText('');
+        setStreamingStatus('');
+        abortRef.current = null;
+      }
+    },
+    [campaign, isBusy, maybeCompressMemory, persistCampaign, settings, showToast, updateActiveCampaign]
+  );
+
+  const handleUndo = useCallback(async () => {
+    if (!campaign || isBusy || campaign.status === 'DEAD' || campaign.undoStack.length === 0) return;
+    const copy = JSON.parse(JSON.stringify(campaign)) as Campaign;
+    const prev = copy.undoStack.pop()!;
+    const restored: Campaign = ensureCampaignFields({
+      ...prev,
+      undoStack: copy.undoStack,
+    });
+    await persistCampaign(restored);
+    setErrorBanner(null);
+    showToast('Reverted last turn.');
+  }, [campaign, isBusy, persistCampaign, showToast]);
+
+  const handleReroll = useCallback(async () => {
+    if (!campaign || isBusy || campaign.status === 'DEAD' || campaign.undoStack.length === 0) return;
+    const lastInput = [...campaign.chat].reverse().find((m) => m.role === 'player' || m.role === 'roll');
+    if (!lastInput) {
+      showToast('No previous action to reroll.');
+      return;
+    }
+    const copy = JSON.parse(JSON.stringify(campaign)) as Campaign;
+    const prev = copy.undoStack.pop()!;
+    const restored: Campaign = ensureCampaignFields({
+      ...prev,
+      undoStack: copy.undoStack,
+    });
+    await persistCampaign(restored);
+
+    // Wait a tick for state to settle, then resend against restored state
+    window.setTimeout(() => {
+      void sendPlayerTurn(lastInput.text, {
+        isRoll: lastInput.role === 'roll',
+        displayRoll: lastInput.displayRoll,
+      });
+    }, 30);
+  }, [campaign, isBusy, persistCampaign, sendPlayerTurn, showToast]);
+
+  const handleLaunchCampaign = useCallback(
+    async (payload: {
+      mode: 'fresh' | 'import';
+      name: string;
+      vibeId: string;
+      concept: string;
+      hook: string;
+      importNotes: string;
+    }) => {
+      if (isBusy) return;
+      setIsBusy(true);
+      try {
+        let userPrompt = '';
+        if (payload.mode === 'fresh') {
+          const vibe = VIBE_CHIPS.find((v) => v.id === payload.vibeId) || VIBE_CHIPS[4];
+          const legacyNote = creatorState.legacy
+            ? `\nLEGACY CONTINUITY: This character enters the SAME world after ${creatorState.legacy.character.name} died (${creatorState.legacy.obituary?.cause || 'fallen'}). Preserve existing locations and key NPCs, and weave the prior hero's fate into world rumors.`
+            : '';
+          userPrompt = `Bootstrap a brand-new Level 1 / starting-tier campaign strictly following the RULES and WORLD files.\nCharacter Name: ${payload.name}\nArchetype: ${vibe.label} (${vibe.desc})\nConcept: ${payload.concept || 'Fit the world organically'}\nStarting Hook Preference: ${payload.hook || 'Pick the most exciting Day 1 hook from the World Guide'}${legacyNote}\nEnsure 6 locations with distinct x (15-85) and y (12-50) map coordinates, 6 core skills following the rules, starting inventory, 3-5 NPCs, and a vivid SECOND-PERSON opening scene.`;
+        } else {
+          userPrompt = `Convert these prior tabletop campaign notes into a clean active campaign JSON state matching the RULES and WORLD files. Preserve exact character stats, gear, money, NPCs, and current situation, and write a brief SECOND-PERSON recap opening scene ready for the player's next move.\n\nPRIOR NOTES:\n${payload.importNotes}`;
+        }
+
+        const sysPrompt = `You are a tabletop RPG campaign initializer. ${BOOTSTRAP_JSON_CONTRACT}\n\n--- RULES ---\n${trimClean(settings.rulesMd, 6000)}\n\n--- WORLD ---\n${trimClean(settings.worldMd, 7000)}`;
+        const { rawText, usedModel } = await requestCampaignBootstrap(sysPrompt, userPrompt);
+        const data = safeParseJson<Record<string, unknown>>(rawText);
+
+        const camp = buildEmptyCampaign(creatorState.slotId);
+        if (creatorState.legacy) {
+          camp.graveyard = [
+            ...(creatorState.legacy.graveyard || []),
+            ...(creatorState.legacy.obituary ? [creatorState.legacy.obituary] : []),
+          ];
+          camp.chronicle = [...(creatorState.legacy.chronicle || [])];
+        }
+
+        camp.worldName = String(data.worldName || detectActiveWorldTitle(settings.worldMd));
+        if (data.sessionTheme && typeof data.sessionTheme === 'object') {
+          camp.sessionTheme = data.sessionTheme as ThemePalette;
+        }
+        if (data.hudConfig && typeof data.hudConfig === 'object') {
+          camp.hudConfig = { ...camp.hudConfig, ...(data.hudConfig as Partial<Campaign['hudConfig']>) };
+        }
+        if (data.character && typeof data.character === 'object') {
+          camp.character = { ...camp.character, ...(data.character as Partial<Campaign['character']>) };
+          if (!Array.isArray(camp.character.skills)) camp.character.skills = [];
+          if (!Array.isArray(camp.character.injuries)) camp.character.injuries = [];
+        }
+        if (Array.isArray(data.inventory)) {
+          camp.inventory = data.inventory.map((it: Record<string, unknown>) => ({
+            id: uid('it'),
+            name: String(it.name || 'Item'),
+            zoneIdx: clamp(Number(it.zoneIdx) || 0, 0, 2),
+            concealed: Boolean(it.concealed),
+            qty: Math.max(1, Number(it.qty) || 1),
+            ammo: Number.isFinite(it.ammo) ? Number(it.ammo) : null,
+            maxAmmo: Number.isFinite(it.maxAmmo) ? Number(it.maxAmmo) : null,
+            condition: String(it.condition || 'Good'),
+            hot: Boolean(it.hot),
+            notes: String(it.notes || ''),
+          }));
+        }
+        if (Array.isArray(data.locations)) {
+          camp.locations = data.locations.map((l: Record<string, unknown>, i: number) => ({
+            id: String(l.id || `loc_${i + 1}`),
+            name: String(l.name || `Zone ${i + 1}`),
+            subtitle: String(l.subtitle || ''),
+            x: clamp(Number(l.x) || 20 + (i % 3) * 30, 12, 88),
+            y: clamp(Number(l.y) || 20 + Math.floor(i / 3) * 24, 10, 52),
+            faction: String(l.faction || 'Neutral'),
+            threat: clamp(Number(l.threat) || 0, 0, 5),
+            surveillance: String(l.surveillance || 'Low'),
+            connections: Array.isArray(l.connections) ? (l.connections as string[]) : [],
+            pois: Array.isArray(l.pois) ? (l.pois as string[]) : [],
+          }));
+        }
+        if (camp.locations.length && !camp.locations.some((l) => l.id === camp.character.locationId)) {
+          camp.character.locationId = camp.locations[0].id;
+        }
+        if (Array.isArray(data.npcs)) {
+          camp.npcs = data.npcs.map((n: Record<string, unknown>) => ({
+            id: uid('npc'),
+            name: String(n.name || 'NPC'),
+            role: String(n.role || 'Local'),
+            faction: String(n.faction || 'Independent'),
+            trust: clamp(Number(n.trust) || 0, -100, 100),
+            status: String(n.status || 'ALIVE'),
+            location: String(n.location || ''),
+            debt: String(n.debt || ''),
+            notes: String(n.notes || ''),
+          }));
+        }
+        if (Array.isArray(data.messages)) {
+          camp.messages = data.messages.map((m: Record<string, unknown>) => ({
+            id: uid('m'),
+            sender: String(m.sender || 'Notice'),
+            time: formatClock(camp.clock),
+            text: String(m.text || ''),
+            unread: true,
+          }));
+        }
+        if (Array.isArray(data.scanner)) {
+          camp.scanner = data.scanner.map((s: Record<string, unknown>) => ({
+            id: uid('sc'),
+            time: formatClock(camp.clock),
+            headline: String(s.headline || 'Rumor'),
+            detail: String(s.detail || ''),
+          }));
+        }
+        if (Array.isArray(data.jobs)) {
+          camp.jobs = data.jobs.map((j: Record<string, unknown>) => ({
+            id: uid('job'),
+            title: String(j.title || 'Quest'),
+            client: String(j.client || ''),
+            locationId: String(j.locationId || ''),
+            pay: String(j.pay || ''),
+            status: String(j.status || 'ACTIVE'),
+            notes: String(j.notes || ''),
+          }));
+        }
+        camp.suggestedChoices = Array.isArray(data.openingChoices)
+          ? (data.openingChoices as string[]).slice(0, 3)
+          : [];
+        camp.chat.push({
+          id: uid('gm'),
+          role: 'gm',
+          text: String(data.openingNarrative || 'Your adventure begins. What do you do?'),
+          time: formatClock(camp.clock),
+          model: usedModel,
+          deltas: [],
+        });
+
+        await persistCampaign(camp);
+        setActiveSlotId(camp.slotId);
+        setCreatorState({ open: false, slotId: camp.slotId, legacy: null });
+        setMobileTab('play');
+        showToast(`Campaign launched: ${camp.character.name}`);
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : 'Failed to generate campaign.');
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [creatorState, isBusy, persistCampaign, settings.rulesMd, settings.worldMd, showToast]
+  );
+
+  const handleWipeSlot = useCallback(
+    async (slotId: number) => {
+      await campaignDB.remove(slotId);
+      setSlots((prev) => {
+        const next = { ...prev };
+        delete next[slotId];
+        if (activeSlotId === slotId) {
+          const remaining = Object.keys(next).map(Number);
+          setActiveSlotId(remaining.length ? remaining[0] : null);
+        }
+        return next;
+      });
+      setDeathOpen(false);
+      showToast(`Slot ${slotId} wiped.`);
+    },
+    [activeSlotId, showToast]
+  );
+
+  const handleImportBackup = useCallback(
+    async (file: File) => {
+      try {
+        const data = JSON.parse(await file.text()) as {
+          type?: string;
+          settings?: Partial<AppSettings>;
+          slots?: Campaign[];
+          character?: Campaign['character'];
+          chat?: Campaign['chat'];
+          slotId?: number;
+        };
+        if (data.type === 'solo_rpg_full_backup' && Array.isArray(data.slots)) {
+          if (data.settings) {
+            updateSettings({
+              rulesMd: data.settings.rulesMd || settings.rulesMd,
+              worldMd: data.settings.worldMd || settings.worldMd,
+            });
+          }
+          const nextMap: Record<number, Campaign> = { ...slots };
+          for (const s of data.slots) {
+            if (s.slotId >= 1 && s.slotId <= MAX_SLOTS) {
+              const clean = ensureCampaignFields(s);
+              nextMap[s.slotId] = clean;
+              await campaignDB.put(clean);
+            }
+          }
+          setSlots(nextMap);
+          setActiveSlotId(Number(Object.keys(nextMap)[0]) || null);
+          showToast('Full backup restored.');
+        } else if (data.character && data.chat) {
+          let targetSlot = activeSlotId || 1;
+          for (let i = 1; i <= MAX_SLOTS; i++) {
+            if (!slots[i]) {
+              targetSlot = i;
+              break;
+            }
+          }
+          const imported = ensureCampaignFields({ ...(data as unknown as Campaign), slotId: targetSlot });
+          await persistCampaign(imported);
+          setActiveSlotId(targetSlot);
+          setRosterOpen(false);
+          showToast(`Imported save into Slot ${targetSlot}.`);
+        } else {
+          throw new Error('Unrecognized backup format.');
+        }
+      } catch (e) {
+        showToast(`Import error: ${e instanceof Error ? e.message : 'invalid JSON'}`);
+      }
+    },
+    [activeSlotId, persistCampaign, settings.rulesMd, settings.worldMd, showToast, slots, updateSettings]
+  );
+
+  const handleSwitchMobileTab = (tab: MainTab) => {
+    setMobileTab(tab);
+    if (tab !== 'play') setCompanionTab(tab);
+    if (tab === 'phone' && campaign?.messages.some((m) => m.unread)) {
+      updateActiveCampaign((draft) => {
+        draft.messages.forEach((m) => {
+          m.unread = false;
+        });
+      });
+    }
+  };
+
+  const handleSwitchCompanionTab = (tab: CompanionTab) => {
+    setCompanionTab(tab);
+    if (tab === 'phone' && campaign?.messages.some((m) => m.unread)) {
+      updateActiveCampaign((draft) => {
+        draft.messages.forEach((m) => {
+          m.unread = false;
+        });
+      });
+    }
+  };
+
+  const unreadCount = campaign ? campaign.messages.filter((m) => m.unread).length : 0;
+  const harmIdx = clamp(campaign?.character.harmTier || 0, 0, 4);
+
+  const handleSyncWorldToActive = useCallback(
+    (worldMdOverride?: string) => {
+      const md = worldMdOverride ?? settings.worldMd;
+      const parsed = parseWorldGuideLocations(md);
+      updateSettings({ allowSessionTheme: true });
+      if (!activeSlotId) {
+        showToast(`World ready: ${parsed.worldName}`);
+        return;
+      }
+      updateActiveCampaign((draft) => {
+        draft.worldName = parsed.worldName;
+        draft.sessionTheme = parsed.theme;
+        draft.hudConfig = parsed.hudConfig;
+        if (parsed.locations.length > 0) {
+          draft.locations = parsed.locations;
+          draft.character.locationId = parsed.locations[0].id;
+          draft.character.transportLocationId = parsed.locations[0].id;
+        }
+      });
+      showToast(
+        `Synced map & palette to ${parsed.worldName} (${parsed.locations.length || 'existing'} regions)`
+      );
+    },
+    [activeSlotId, settings.worldMd, showToast, updateActiveCampaign, updateSettings]
+  );
+
+  const renderCompanionContent = (tab: CompanionTab) => {
+    if (tab === 'map') {
+      return (
+        <MapView
+          campaign={campaign}
+          worldMd={settings.worldMd}
+          onReturnPlay={() => setMobileTab('play')}
+          onTravel={(locId) => {
+            const target = campaign?.locations.find((l) => l.id === locId);
+            if (!target) return;
+            setMobileTab('play');
+            void sendPlayerTurn(`I travel to ${target.name}.`);
+          }}
+        />
+      );
+    }
+    if (tab === 'gear') {
+      return (
+        <GearView
+          campaign={campaign}
+          godMode={settings.godMode}
+          onUpdateCampaign={updateActiveCampaign}
+          onToast={showToast}
+        />
+      );
+    }
+    if (tab === 'phone') {
+      return (
+        <JournalView
+          campaign={campaign}
+          isBusy={isBusy}
+          onForceCompress={() => {
+            if (campaign) void maybeCompressMemory(campaign, true);
+          }}
+          onReplySender={(sender) => {
+            setMobileTab('play');
+            void sendPlayerTurn(`I follow up with ${sender} about their message.`);
+          }}
+        />
+      );
+    }
+    return (
+      <EditView
+        campaign={campaign}
+        godMode={settings.godMode}
+        onToggleGodMode={(next) => {
+          updateSettings({ godMode: next });
+          showToast(next ? 'God Mode unlocked — manual edits enabled.' : 'Character Sheet locked.');
+        }}
+        onUpdateCampaign={updateActiveCampaign}
+        onReplaceCampaign={(next) => void persistCampaign(next)}
+        onToast={showToast}
+      />
+    );
+  };
+
+  return (
+    <div className="relative h-[100dvh] w-full flex flex-col bg-[var(--bg)] text-[var(--text)] overflow-hidden">
+      <MoodLightingLayer mood={moodInfo} />
+
+      {/* Top Bar — Clean single-row header */}
+      <header className="safe-top shrink-0 bg-[var(--surface)]/95 border-b border-[var(--border)] z-20">
+        <div className="max-w-7xl mx-auto h-12 px-3.5 sm:px-5 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="font-display text-base sm:text-lg font-bold tracking-tight text-[var(--text)] whitespace-nowrap shrink-0">
+              Solo Engine
+            </span>
+            {campaign && (
+              <span className="hidden sm:inline text-xs text-[var(--muted)] truncate">
+                · {campaign.character.name} · {campaign.worldName}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton compact />
+            <button
+              type="button"
+              onClick={() => setRosterOpen(true)}
+              className="min-h-[36px] px-3 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Users className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+              <span>Roster</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsTab('ai');
+                setSettingsOpen(true);
+              }}
+              className="min-h-[36px] px-3 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Settings className="w-3.5 h-3.5 text-[var(--muted)]" aria-hidden="true" />
+              <span>Settings</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <OfflineBanner />
+
+      {/* HUD Stats Strip (read-only by default; clickable only when God Mode is ON) */}
+      {campaign && (
+        <div className="shrink-0 bg-[var(--surface)]/85 border-b border-[var(--border)] relative z-20">
+          <div className="max-w-7xl mx-auto px-2 sm:px-5 py-1.5 grid grid-cols-5 gap-1 sm:gap-2.5">
+            {(
+              [
+                {
+                  field: 'currency1' as QuickStatField,
+                  label: campaign.hudConfig.currency1Label,
+                  value: formatMoney(campaign.character.currency1, campaign.hudConfig.currency1Symbol),
+                  colorClass: 'text-[var(--accent)]',
+                },
+                {
+                  field: 'currency2' as QuickStatField,
+                  label: campaign.hudConfig.currency2Label,
+                  value: formatMoney(campaign.character.currency2, campaign.hudConfig.currency2Symbol),
+                  colorClass: 'text-[var(--success)]',
+                },
+                {
+                  field: 'localThreat' as QuickStatField,
+                  label: campaign.hudConfig.localThreatLabel,
+                  value: `${campaign.character.localThreat}/5`,
+                  colorClass: 'text-[var(--danger)]',
+                },
+                {
+                  field: 'harmTier' as QuickStatField,
+                  label: 'Harm',
+                  value: HARM_LABELS[harmIdx],
+                  colorClass: '',
+                  customColor: HARM_COLORS[harmIdx],
+                },
+              ]
+            ).map((stat) =>
+              settings.godMode ? (
+                <button
+                  key={stat.field}
+                  type="button"
+                  data-testid={`hud-stat-${stat.field}`}
+                  onClick={() => campaign.status === 'ALIVE' && setQuickStatField(stat.field)}
+                  title="God Mode: tap to adjust"
+                  className="px-1.5 sm:px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--accent)]/60 hover:border-[var(--accent)] text-left transition-colors min-w-0 cursor-pointer"
+                >
+                  <div className="text-[10px] text-[var(--muted)] truncate">{stat.label}</div>
+                  <div
+                    className={`font-mono-tab text-[11px] sm:text-xs font-bold truncate ${stat.colorClass}`}
+                    style={stat.customColor ? { color: stat.customColor } : undefined}
+                  >
+                    {stat.value}
+                  </div>
+                </button>
+              ) : (
+                <div
+                  key={stat.field}
+                  data-testid={`hud-stat-${stat.field}`}
+                  className="px-1.5 sm:px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-left min-w-0"
+                >
+                  <div className="text-[10px] text-[var(--muted)] truncate">{stat.label}</div>
+                  <div
+                    className={`font-mono-tab text-[11px] sm:text-xs font-bold truncate ${stat.colorClass}`}
+                    style={stat.customColor ? { color: stat.customColor } : undefined}
+                  >
+                    {stat.value}
+                  </div>
+                </div>
+              )
+            )}
+
+            <div className="px-1.5 sm:px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-left min-w-0">
+              <div className="text-[10px] text-[var(--muted)] truncate">Clock</div>
+              <div className="font-mono-tab text-[11px] sm:text-xs font-bold text-[var(--text)] tracking-tight truncate">
+                {formatClock(campaign.clock)}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main Responsive Workspace (2-Column on Desktop >= 1024px, Single-Tab on Mobile) */}
+      <main className="flex-1 min-h-0 max-w-7xl w-full mx-auto flex overflow-hidden lg:border-x lg:border-[var(--border)]">
+        {!hydrated ? (
+          <div className="flex-1 flex items-center justify-center text-sm text-[var(--muted)]">
+            Loading campaigns...
+          </div>
+        ) : (
+          <>
+            {/* Primary Play Column (Always visible on desktop, active on mobile when mobileTab==='play') */}
+            <section
+              aria-label="Story and Action Stream"
+              className={`${
+                mobileTab === 'play' ? 'flex' : 'hidden'
+              } lg:flex flex-col flex-1 min-h-0 min-w-0 w-full lg:w-[58%] lg:border-r lg:border-[var(--border)]`}
+            >
+              <PlayView
+                campaign={campaign}
+                isBusy={isBusy}
+                streamingText={streamingText}
+                streamingStatus={streamingStatus}
+                errorBanner={errorBanner}
+                moodInfo={moodInfo}
+                onCycleMood={handleCycleMood}
+                onRetryFailed={() => {
+                  const retry = lastFailedRef.current;
+                  if (!retry) return;
+                  setErrorBanner(null);
+                  void sendPlayerTurn(retry.text, retry.opts);
+                }}
+                onDismissError={() => {
+                  setErrorBanner(null);
+                  lastFailedRef.current = null;
+                }}
+                onSendTurn={(txt, opts) => void sendPlayerTurn(txt, opts)}
+                onCancelGen={() => abortRef.current?.abort()}
+                onUndo={() => void handleUndo()}
+                onReroll={() => void handleReroll()}
+                onCancelLockedRoll={() => {
+                  updateActiveCampaign((d) => {
+                    d.pendingRoll = null;
+                  });
+                  showToast('Roll cancelled — pick a different approach.');
+                }}
+                onOpenMap={() => {
+                  setMobileTab('map');
+                  setCompanionTab('map');
+                }}
+                onOpenCreator={() => setCreatorState({ open: true, slotId: 1, legacy: null })}
+                onPlaySound={(type) => playSound(type, settings.soundEnabled)}
+                onVibrate={(p) => vibrate(p, settings.hapticsEnabled)}
+              />
+            </section>
+
+            {/* Companion Column (Always visible on desktop right column; on mobile shows selected non-Play tab) */}
+            <aside
+              aria-label="Campaign Companion Tools"
+              className={`${
+                mobileTab !== 'play' ? 'flex' : 'hidden'
+              } lg:flex flex-col flex-1 lg:flex-none min-w-0 w-full lg:w-[42%] min-h-0 bg-[var(--bg)]`}
+            >
+              {/* Desktop Companion Tab Switcher */}
+              <div className="hidden lg:grid grid-cols-4 gap-1 p-2 bg-[var(--surface)] border-b border-[var(--border)] shrink-0">
+                {(
+                  [
+                    ['map', 'Map', <Compass key="m" className="w-3.5 h-3.5" />],
+                    ['gear', 'Gear', <Backpack key="g" className="w-3.5 h-3.5" />],
+                    [
+                      'phone',
+                      campaign?.hudConfig.commsLabel || 'Journal',
+                      <BookOpen key="j" className="w-3.5 h-3.5" />,
+                    ],
+                    [
+                      'edit',
+                      settings.godMode ? 'Edit' : 'Sheet',
+                      settings.godMode ? (
+                        <SlidersHorizontal key="e" className="w-3.5 h-3.5" />
+                      ) : (
+                        <User key="u" className="w-3.5 h-3.5" />
+                      ),
+                    ],
+                  ] as const
+                ).map(([id, label, icon]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => handleSwitchCompanionTab(id)}
+                    className={`min-h-[38px] px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+                      companionTab === id
+                        ? 'bg-[var(--accent)] text-[#0b0d11]'
+                        : 'text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-alt)]'
+                    }`}
+                  >
+                    {icon}
+                    <span>{label}</span>
+                    {id === 'phone' && unreadCount > 0 && (
+                      <span className="font-mono-tab text-[10px]">({unreadCount})</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+
+              {renderCompanionContent(mobileTab === 'play' ? companionTab : mobileTab)}
+            </aside>
+          </>
+        )}
+      </main>
+
+      {/* Mobile Bottom Thumb-Zone Navigation (hidden on desktop >= 1024px) */}
+      <nav
+        aria-label="Primary mobile navigation"
+        className="lg:hidden safe-bottom shrink-0 grid grid-cols-5 bg-[var(--surface)] border-t border-[var(--border)] px-1 py-1 z-20"
+      >
+        {(
+          [
+            ['play', 'Play', <Play key="p" className="w-5 h-5" />],
+            ['map', 'Map', <Compass key="m" className="w-5 h-5" />],
+            ['gear', 'Gear', <Backpack key="g" className="w-5 h-5" />],
+            [
+              'phone',
+              campaign?.hudConfig.commsLabel || 'Journal',
+              <BookOpen key="j" className="w-5 h-5" />,
+            ],
+            [
+              'edit',
+              settings.godMode ? 'Edit' : 'Sheet',
+              settings.godMode ? (
+                <SlidersHorizontal key="e" className="w-5 h-5" />
+              ) : (
+                <User key="u" className="w-5 h-5" />
+              ),
+            ],
+          ] as const
+        ).map(([id, label, icon]) => {
+          const active = mobileTab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => handleSwitchMobileTab(id)}
+              aria-current={active ? 'page' : undefined}
+              className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer ${
+                active
+                  ? 'text-[var(--accent)] bg-[var(--surface-alt)]'
+                  : 'text-[var(--muted)] hover:text-[var(--text)]'
+              }`}
+            >
+              {icon}
+              <span className="truncate max-w-full px-1">
+                {label}
+                {id === 'phone' && unreadCount > 0 ? ` (${unreadCount})` : ''}
+              </span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Modals */}
+      <RosterModal
+        open={rosterOpen}
+        slots={slots}
+        activeSlotId={activeSlotId}
+        worldTitle={detectActiveWorldTitle(settings.worldMd)}
+        onClose={() => setRosterOpen(false)}
+        onLoadSlot={(slotId) => {
+          setActiveSlotId(slotId);
+          setRosterOpen(false);
+          showToast(`Loaded ${slots[slotId]?.character.name || `Slot ${slotId}`}`);
+        }}
+        onOpenCreator={(slotId, legacy) => {
+          setRosterOpen(false);
+          setCreatorState({ open: true, slotId, legacy: legacy || null });
+        }}
+        onExportSlot={(slotId) => {
+          const s = slots[slotId];
+          if (!s) return;
+          const safe = (s.character.name || 'slot').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+          downloadJson(`solo_rpg_slot${slotId}_${safe}.json`, s);
+          showToast(`Exported Slot ${slotId}.`);
+        }}
+        onWipeSlot={(slotId) => void handleWipeSlot(slotId)}
+        onImportBackup={(f) => void handleImportBackup(f)}
+        onOpenWorldFiles={() => {
+          setRosterOpen(false);
+          setSettingsTab('files');
+          setSettingsOpen(true);
+        }}
+      />
+
+      <CreatorModal
+        open={creatorState.open}
+        slotId={creatorState.slotId}
+        legacyWorld={creatorState.legacy}
+        worldMd={settings.worldMd}
+        isBusy={isBusy}
+        onClose={() => setCreatorState((prev) => ({ ...prev, open: false }))}
+        onLaunch={(payload) => void handleLaunchCampaign(payload)}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        initialTab={settingsTab}
+        settings={settings}
+        hasActiveCampaign={Boolean(campaign)}
+        onClose={() => setSettingsOpen(false)}
+        onUpdateSettings={updateSettings}
+        onSelectPreset={(presetKey) => {
+          updateSettings({ fallbackTheme: presetKey, allowSessionTheme: false });
+          if (activeSlotId) {
+            updateActiveCampaign((draft) => {
+              draft.sessionTheme = null;
+            });
+          }
+        }}
+        onEnableAutoWorldTheme={(enabled) => {
+          updateSettings({ allowSessionTheme: enabled });
+          if (enabled && activeSlotId) {
+            updateActiveCampaign((draft) => {
+              draft.sessionTheme = null;
+            });
+          }
+        }}
+        onSyncWorldToActive={handleSyncWorldToActive}
+        onExportFullBackup={() => {
+          downloadJson(`solo_rpg_full_backup_${new Date().toISOString().slice(0, 10)}.json`, {
+            type: 'solo_rpg_full_backup',
+            settings,
+            slots: Object.values(slots),
+          });
+          showToast('Exported full backup.');
+        }}
+        onImportBackup={(f) => void handleImportBackup(f)}
+        onToast={showToast}
+      />
+
+      <QuickStatModal
+        field={quickStatField}
+        campaign={campaign}
+        onClose={() => setQuickStatField(null)}
+        onSave={(field, val) => {
+          updateActiveCampaign((draft) => {
+            draft.character[field] = val;
+          });
+          showToast('Updated character stat.');
+        }}
+      />
+
+      <DeathModal
+        open={deathOpen}
+        campaign={campaign}
+        onClose={() => setDeathOpen(false)}
+        onWipe={() => {
+          if (activeSlotId) void handleWipeSlot(activeSlotId);
+        }}
+        onLegacy={() => {
+          if (!campaign) return;
+          setDeathOpen(false);
+          setCreatorState({ open: true, slotId: campaign.slotId, legacy: campaign });
+        }}
+      />
+
+      {/* Toast Notification */}
+      {toastMsg && (
+        <div
+          role="status"
+          className="fixed top-14 left-1/2 -translate-x-1/2 z-[100] max-w-[90vw] px-4 py-2 rounded-xl bg-[var(--surface-elev)] border border-[var(--accent)] text-xs font-semibold text-[var(--text)] shadow-xl text-center"
+        >
+          {toastMsg}
+        </div>
+      )}
+    </div>
+  );
+}

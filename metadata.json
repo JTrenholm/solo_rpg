@@ -1,0 +1,6 @@
+{
+  "name": "Solo Engine — Adaptive Tabletop RPG",
+  "description": "Mobile-first adaptive solo tabletop RPG powered by Gemini 4 with interactive world maps, transparent d100 roll locks, 3-zone inventory, auto-chronicle memory, and 3 persistent world slots.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

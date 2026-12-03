@@ -1,0 +1,127 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #0c0e13;
+  --surface: #141821;
+  --surface-alt: #1b212e;
+  --surface-elev: #222938;
+  --text: #e8ecf2;
+  --muted: #8b95a7;
+  --accent: #d97706;
+  --accent-2: #38bdf8;
+  --danger: #ef4444;
+  --success: #22c55e;
+  --border: #2a3242;
+  --font-display: "Fraunces", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior: none;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tab {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@keyframes die-tumble {
+  0% {
+    transform: rotate(-8deg) scale(1.04);
+  }
+  100% {
+    transform: rotate(8deg) scale(0.96);
+  }
+}
+
+.animate-tumble {
+  animation: die-tumble 0.12s infinite alternate;
+}
+
+@keyframes mood-firelight {
+  0% {
+    opacity: 0.72;
+    transform: scale(1);
+  }
+  33% {
+    opacity: 0.92;
+    transform: scale(1.03);
+  }
+  66% {
+    opacity: 0.78;
+    transform: scale(0.99);
+  }
+  100% {
+    opacity: 0.88;
+    transform: scale(1.02);
+  }
+}
+
+@keyframes mood-neon {
+  0%,
+  100% {
+    opacity: 0.74;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+@keyframes mood-combat {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+.mood-animate-firelight {
+  animation: mood-firelight 3.8s ease-in-out infinite;
+}
+
+.mood-animate-neon {
+  animation: mood-neon 5.2s ease-in-out infinite;
+}
+
+.mood-animate-combat {
+  animation: mood-combat 2.1s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-tumble,
+  .mood-animate-firelight,
+  .mood-animate-neon,
+  .mood-animate-combat {
+    animation: none;
+  }
+}

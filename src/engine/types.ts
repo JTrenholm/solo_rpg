@@ -1,0 +1,381 @@
+export interface ThemePalette {
+  name: string;
+  bg: string;
+  surface: string;
+  surfaceAlt: string;
+  surfaceElev: string;
+  text: string;
+  muted: string;
+  accent: string;
+  accent2: string;
+  danger: string;
+  success: string;
+  border: string;
+}
+
+export interface HudConfig {
+  currency1Label: string;
+  currency1Symbol: string;
+  currency2Label: string;
+  currency2Symbol: string;
+  localThreatLabel: string;
+  majorThreatLabel: string;
+  commsLabel: string;
+  zones: [string, string, string];
+}
+
+export interface SkillEntry {
+  name: string;
+  value: number;
+}
+
+export interface InjuryEntry {
+  id: string;
+  name: string;
+  tier: number;
+  penaltyPct: number;
+  notes?: string;
+}
+
+export interface CharacterSheet {
+  name: string;
+  alias: string;
+  tier: string;
+  background: string;
+  complication: string;
+  currency1: number;
+  currency2: number;
+  localThreat: number;
+  majorThreat: number;
+  harmTier: number;
+  injuries: InjuryEntry[];
+  skills: SkillEntry[];
+  locationId: string;
+  transportLocationId: string;
+  transportName: string;
+}
+
+export interface InventoryItem {
+  id: string;
+  name: string;
+  zoneIdx: number;
+  concealed: boolean;
+  qty: number;
+  ammo: number | null;
+  maxAmmo: number | null;
+  condition: string;
+  hot: boolean;
+  notes: string;
+}
+
+export type LocationBiome =
+  | 'village'
+  | 'river'
+  | 'forest'
+  | 'hills'
+  | 'mountain'
+  | 'ruins'
+  | 'crypt'
+  | 'volcanic'
+  | 'coast'
+  | 'desert'
+  | 'urban';
+
+export interface LocationNode {
+  id: string;
+  name: string;
+  subtitle: string;
+  x: number;
+  y: number;
+  faction: string;
+  threat: number;
+  surveillance: string;
+  connections: string[];
+  pois: string[];
+  biome?: LocationBiome;
+  elevationFt?: number;
+}
+
+export interface NpcRecord {
+  id: string;
+  name: string;
+  role: string;
+  faction: string;
+  trust: number;
+  status: string;
+  location: string;
+  debt: string;
+  notes: string;
+}
+
+export interface CommsMessage {
+  id: string;
+  sender: string;
+  time: string;
+  text: string;
+  unread: boolean;
+}
+
+export interface ScannerFeedItem {
+  id: string;
+  time: string;
+  headline: string;
+  detail: string;
+}
+
+export interface QuestJob {
+  id: string;
+  title: string;
+  client: string;
+  locationId: string;
+  pay: string;
+  status: 'ACTIVE' | 'COMPLETED' | 'FAILED' | string;
+  notes: string;
+}
+
+export interface ChronicleEntry {
+  turnRange: string;
+  summary: string;
+}
+
+export interface LoreEntry {
+  id: string;
+  title: string;
+  keywords: string[];
+  summary: string;
+}
+
+export interface SceneState {
+  presentNpcs: string[];
+  objective: string;
+  facts: string[];
+}
+
+export interface TransactionRecord {
+  turn: number;
+  kind: 'c1' | 'c2';
+  amount: number;
+  reason: string;
+  before: number;
+  after: number;
+}
+
+export interface CombatEnemy {
+  name: string;
+  status: string;
+  distance: string;
+}
+
+export interface CombatState {
+  active: boolean;
+  range: string;
+  cover: string;
+  environment: string;
+  enemies: CombatEnemy[];
+}
+
+export interface RollModifier {
+  label: string;
+  value: number;
+}
+
+export interface PendingRoll {
+  skill: string;
+  base_pct: number;
+  modifiers: RollModifier[];
+  target_pct: number;
+  stakes: string;
+}
+
+export interface DeltaPill {
+  text: string;
+  tone: '' | 'pos' | 'neg';
+}
+
+export interface DisplayRoll {
+  skill: string;
+  roll: number;
+  target: number;
+  outcome: string;
+  tone: 'success' | 'warn' | 'danger';
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'gm' | 'player' | 'roll' | 'system';
+  text: string;
+  time: string;
+  model?: string;
+  elapsed?: string;
+  deltas?: DeltaPill[];
+  displayRoll?: DisplayRoll;
+  truncated?: boolean;
+}
+
+export interface Obituary {
+  name: string;
+  alias: string;
+  worldName: string;
+  tier: string;
+  daysSurvived: number;
+  turnsPlayed: number;
+  finalCash: string;
+  cause: string;
+  highlights: string[];
+  diedAt: string;
+}
+
+export interface GameClock {
+  day: number;
+  minutes: number;
+}
+
+export interface Campaign {
+  slotId: number;
+  status: 'ALIVE' | 'DEAD';
+  createdAt: number;
+  updatedAt: number;
+  turnCount: number;
+  lastCompressedTurn: number;
+  worldName: string;
+  sessionTheme: ThemePalette | null;
+  hudConfig: HudConfig;
+  character: CharacterSheet;
+  clock: GameClock;
+  inventory: InventoryItem[];
+  locations: LocationNode[];
+  npcs: NpcRecord[];
+  messages: CommsMessage[];
+  scanner: ScannerFeedItem[];
+  jobs: QuestJob[];
+  chronicle: ChronicleEntry[];
+  lorebook: LoreEntry[];
+  graveyard: Obituary[];
+  sceneState: SceneState;
+  suggestedChoices: string[];
+  recentTransactions: TransactionRecord[];
+  combat: CombatState;
+  pendingRoll: PendingRoll | null;
+  chat: ChatMessage[];
+  undoStack: Omit<Campaign, 'undoStack'>[];
+  obituary: Obituary | null;
+}
+
+export interface StateDeltas {
+  currency1_delta?: number;
+  currency1_reason?: string;
+  currency2_delta?: number;
+  currency2_reason?: string;
+  local_threat_delta?: number;
+  major_threat_delta?: number;
+  time_minutes_elapsed?: number;
+  location_id?: string;
+  transport_location_id?: string;
+  tier_label?: string;
+  harm_tier?: number;
+  harm_tier_delta?: number;
+  is_dead?: boolean;
+  cause_of_death?: string;
+  injuries_add?: Array<{ name: string; tier?: number; penaltyPct?: number; notes?: string }>;
+  injuries_remove?: string[];
+  skill_changes?: Array<{ name: string; delta: number }>;
+  items_add?: Array<{
+    name: string;
+    zoneIdx?: number;
+    concealed?: boolean;
+    qty?: number;
+    ammo?: number | null;
+    maxAmmo?: number | null;
+    condition?: string;
+    hot?: boolean;
+    notes?: string;
+  }>;
+  items_remove?: string[];
+  items_ammo_delta?: Array<{ name: string; delta?: number; setHot?: boolean }>;
+  npcs_upsert?: Array<{
+    name: string;
+    role?: string;
+    faction?: string;
+    trust_delta?: number;
+    trust_set?: number;
+    status?: string;
+    location?: string;
+    debt?: string;
+    notes?: string;
+  }>;
+  messages_add?: Array<{ sender?: string; text: string }>;
+  scanner_add?: Array<{ headline: string; detail?: string }>;
+  jobs_upsert?: Array<{
+    title: string;
+    client?: string;
+    locationId?: string;
+    pay?: string;
+    status?: string;
+    notes?: string;
+  }>;
+  locations_upsert?: Array<{
+    id: string;
+    name?: string;
+    subtitle?: string;
+    x?: number;
+    y?: number;
+    faction?: string;
+    threat?: number;
+    surveillance?: string;
+    connections?: string[];
+    poi_add?: string;
+    biome?: LocationBiome;
+    elevationFt?: number;
+  }>;
+  combat?: Partial<CombatState>;
+  scene?: {
+    present_npcs?: string[];
+    objective?: string;
+    facts?: string[];
+  };
+}
+
+export type WorldGenre =
+  | 'fantasy'
+  | 'cyberpunk'
+  | 'scifi'
+  | 'noir'
+  | 'wasteland'
+  | 'maritime';
+
+export type MoodLightingKey =
+  | 'auto'
+  | 'off'
+  | 'calm'
+  | 'firelight'
+  | 'neon'
+  | 'stealth'
+  | 'tense'
+  | 'combat'
+  | 'starlight';
+
+export type GmStyleKey = 'cinematic' | 'gritty' | 'rich';
+export type ThinkingDepth = 'LOW' | 'MEDIUM' | 'HIGH';
+
+export interface AppSettings {
+  gmStyle: GmStyleKey;
+  thinkingDepth: ThinkingDepth;
+  autoHighCombat: boolean;
+  compactMode: boolean;
+  streamEnabled: boolean;
+  soundEnabled: boolean;
+  hapticsEnabled: boolean;
+  allowSessionTheme: boolean;
+  fallbackTheme: string;
+  godMode: boolean;
+  moodLighting: MoodLightingKey;
+  rulesMd: string;
+  worldMd: string;
+}
+
+export interface ParsedTurnOutput {
+  narrative: string;
+  pending_roll: PendingRoll | null;
+  choices: string[];
+  state_deltas: StateDeltas | null;
+}
