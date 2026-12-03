@@ -15,8 +15,26 @@ export interface TurnResponse {
   truncated: boolean;
 }
 
+const API_BASE = String(import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
+function apiUrl(path: string): string {
+  return `${API_BASE}${path}`;
+}
+
+function formatStaticHostHint(status: number): string | null {
+  if (
+    status === 404 &&
+    !API_BASE &&
+    typeof window !== 'undefined' &&
+    window.location.hostname.endsWith('.github.io')
+  ) {
+    return 'GitHub Pages hosts static files only, so the AI Game Master backend (/api) is not running here. Set the VITE_API_BASE_URL repository variable to a hosted backend URL (or deploy the full server to Cloud Run / Render / Railway).';
+  }
+  return null;
+}
+
 export async function requestGmTurn(req: TurnRequest): Promise<TurnResponse> {
-  const response = await fetch('/api/gm/turn', {
+  const response = await fetch(apiUrl('/api/gm/turn'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -29,6 +47,8 @@ export async function requestGmTurn(req: TurnRequest): Promise<TurnResponse> {
   });
 
   if (!response.ok) {
+    const staticHint = formatStaticHostHint(response.status);
+    if (staticHint) throw new Error(staticHint);
     let errMsg = `Server error (${response.status})`;
     try {
       const data = await response.json();
@@ -111,12 +131,16 @@ export async function requestCampaignBootstrap(
   systemInstruction: string,
   prompt: string
 ): Promise<{ rawText: string; usedModel: string }> {
-  const response = await fetch('/api/gm/bootstrap', {
+  const response = await fetch(apiUrl('/api/gm/bootstrap'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ systemInstruction, prompt }),
   });
-  const data = (await response.json()) as { rawText?: string; usedModel?: string; error?: string };
+  if (!response.ok) {
+    const staticHint = formatStaticHostHint(response.status);
+    if (staticHint) throw new Error(staticHint);
+  }
+  const data = (await response.json().catch(() => ({}))) as { rawText?: string; usedModel?: string; error?: string };
   if (!response.ok || data.error || !data.rawText) {
     throw new Error(data.error || `Bootstrap failed (${response.status})`);
   }
@@ -127,12 +151,16 @@ export async function requestChronicleCompress(
   systemInstruction: string,
   prompt: string
 ): Promise<{ rawText: string; usedModel: string }> {
-  const response = await fetch('/api/gm/compress', {
+  const response = await fetch(apiUrl('/api/gm/compress'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ systemInstruction, prompt }),
   });
-  const data = (await response.json()) as { rawText?: string; usedModel?: string; error?: string };
+  if (!response.ok) {
+    const staticHint = formatStaticHostHint(response.status);
+    if (staticHint) throw new Error(staticHint);
+  }
+  const data = (await response.json().catch(() => ({}))) as { rawText?: string; usedModel?: string; error?: string };
   if (!response.ok || data.error || !data.rawText) {
     throw new Error(data.error || `Compression failed (${response.status})`);
   }

@@ -6,7 +6,14 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const rawBase = (process.env.VITE_BASE_PATH || '/').trim();
+  const base = rawBase === './'
+    ? './'
+    : `/${rawBase.replace(/^\/+|\/+$/g, '')}/`.replace(/^\/\/+$/, '/');
+  const assetPrefix = base === './' ? './' : base;
+
   return {
+    base,
     plugins: [
       react(),
       tailwindcss(),
@@ -14,7 +21,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
-          id: '/',
+          id: assetPrefix,
           name: 'Solo Engine — Adaptive Tabletop RPG',
           short_name: 'SoloEngine',
           description: 'Mobile-first adaptive solo tabletop RPG with interactive maps, d100 roll locks, 3-zone inventory, and AI Game Master.',
@@ -22,23 +29,23 @@ export default defineConfig(() => {
           background_color: '#0c0e13',
           display: 'standalone',
           orientation: 'portrait-primary',
-          start_url: '/',
-          scope: '/',
+          start_url: assetPrefix,
+          scope: assetPrefix,
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: `${assetPrefix}pwa-192x192.png`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: `${assetPrefix}pwa-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: `${assetPrefix}pwa-maskable-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
