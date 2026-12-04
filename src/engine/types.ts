@@ -411,6 +411,7 @@ export interface AppSettings {
   allowSessionTheme: boolean;
   fallbackTheme: string;
   godMode: boolean;
+  showActionTray: boolean;
   moodLighting: MoodLightingKey;
   rulesMd: string;
   worldMd: string;

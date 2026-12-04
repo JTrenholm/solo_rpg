@@ -116,6 +116,8 @@ export function loadSettings(): AppSettings {
           ? parsed.thinkingDepth
           : def.thinkingDepth,
       godMode: typeof parsed.godMode === 'boolean' ? parsed.godMode : def.godMode,
+      showActionTray:
+        typeof parsed.showActionTray === 'boolean' ? parsed.showActionTray : def.showActionTray,
       moodLighting:
         parsed.moodLighting && VALID_MOODS.includes(parsed.moodLighting)
           ? parsed.moodLighting

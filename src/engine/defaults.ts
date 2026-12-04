@@ -312,6 +312,7 @@ export function defaultSettings(): AppSettings {
     allowSessionTheme: true,
     fallbackTheme: 'universal',
     godMode: false,
+    showActionTray: true,
     moodLighting: 'auto',
     rulesMd: DEFAULT_RULES_MD,
     worldMd: DEFAULT_WORLD_MD,

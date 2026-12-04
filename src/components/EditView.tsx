@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Lock, Plus, Save, ShieldAlert, Trash2, Unlock } from 'lucide-react';
+import { normalizeLocationSlug, placeNewLocationCoords } from '../engine/mapGraph';
 import { clamp, ensureCampaignFields, formatClock, formatMoney, uid } from '../engine/rpgEngine';
 import type { Campaign } from '../engine/types';
 
@@ -761,18 +762,26 @@ export const EditView: React.FC<Props> = ({
                   onClick={() => {
                     const name = newLocName.trim();
                     if (!name) return;
-                    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '_') || uid('loc');
                     onUpdateCampaign((d) => {
+                      let baseId = normalizeLocationSlug(name, d.locations.length);
+                      let id = baseId;
+                      let suffix = 2;
+                      while (d.locations.some((l) => l.id === id)) {
+                        id = `${baseId}_${suffix++}`;
+                      }
+                      const anchorId = d.character.locationId || d.locations[0]?.id;
+                      const parentIds = anchorId ? [anchorId] : [];
+                      const coords = placeNewLocationCoords(d.locations, parentIds, anchorId, id);
                       d.locations.push({
                         id,
                         name,
                         subtitle: '',
-                        x: clamp(Math.round(20 + Math.random() * 60), 12, 88),
-                        y: clamp(Math.round(14 + Math.random() * 36), 10, 52),
+                        x: coords.x,
+                        y: coords.y,
                         faction: 'Neutral',
                         threat: 1,
                         surveillance: 'Low',
-                        connections: d.locations[0] ? [d.locations[0].id] : [],
+                        connections: parentIds,
                         pois: [],
                       });
                     });

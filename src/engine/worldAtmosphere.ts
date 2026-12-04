@@ -1,4 +1,5 @@
 import { DEFAULT_RULES_MD, THEME_PRESETS } from './defaults';
+import { normalizeLocationGraph, placeNewLocationCoords } from './mapGraph';
 import type {
   Campaign,
   CampaignManifest,
@@ -815,7 +816,7 @@ export function parseWorldGuideLocations(worldMd: string, rulesMd = ''): ParsedW
     if (connMatch) {
       connections = connMatch[1]
         .split(/[,|]+/)
-        .map((s) => s.trim().toLowerCase().replace(/[^a-z0-9_-]/g, ''))
+        .map((s) => s.trim())
         .filter(Boolean);
       body = body.replace(connMatch[0], '').trim();
     }
@@ -959,7 +960,7 @@ export function parseWorldGuideLocations(worldMd: string, rulesMd = ''): ParsedW
     }
   }
 
-  // Distribute parsed coordinates cleanly across the 10..90 x 14..56 layout
+  // Distribute parsed coordinates cleanly across the 10..90 x 14..54 layout (supporting >9 locations without stacking)
   const layoutSlots: Array<[number, number]> = [
     [18, 34],
     [36, 50],
@@ -972,38 +973,38 @@ export function parseWorldGuideLocations(worldMd: string, rulesMd = ''): ParsedW
     [72, 16],
   ];
 
+  const placedSoFar: LocationNode[] = [];
   parsed.forEach((loc, idx) => {
-    const slot = layoutSlots[idx % layoutSlots.length];
-    loc.x = slot[0];
-    loc.y = slot[1];
+    if (idx < layoutSlots.length) {
+      loc.x = layoutSlots[idx][0];
+      loc.y = layoutSlots[idx][1];
+    } else {
+      const coords = placeNewLocationCoords(placedSoFar, loc.connections, placedSoFar[0]?.id, loc.id);
+      loc.x = coords.x;
+      loc.y = coords.y;
+    }
+    placedSoFar.push(loc);
   });
 
-  // Ensure bidirectional connections and fallback chain if none provided
-  const byId = new Map(parsed.map((l) => [l.id, l]));
-  for (let i = 0; i < parsed.length; i++) {
-    const loc = parsed[i];
-    loc.connections = loc.connections.filter((cid) => cid !== loc.id && byId.has(cid));
-    if (loc.connections.length === 0 && parsed.length > 1) {
-      if (i > 0) loc.connections.push(parsed[i - 1].id);
-      if (i < parsed.length - 1) loc.connections.push(parsed[i + 1].id);
-    }
-    for (const cid of loc.connections) {
-      const target = byId.get(cid);
-      if (target && !target.connections.includes(loc.id)) {
-        target.connections.push(loc.id);
-      }
+  // Fallback chain if the guide did not specify any connections at all
+  const hasAnyExplicitConn = parsed.some((l) => l.connections.length > 0);
+  if (!hasAnyExplicitConn && parsed.length > 1) {
+    for (let i = 0; i < parsed.length; i++) {
+      if (i > 0) parsed[i].connections.push(parsed[i - 1].id);
+      if (i < parsed.length - 1) parsed[i].connections.push(parsed[i + 1].id);
     }
   }
 
-  const theme = inferWorldTheme(md, worldName, parsed);
-  const manifest = buildManifestFromParsed(worldName, theme, hudConfig, parsed);
+  const normalized = normalizeLocationGraph(parsed, parsed[0]?.id);
+  const theme = inferWorldTheme(md, worldName, normalized);
+  const manifest = buildManifestFromParsed(worldName, theme, hudConfig, normalized);
 
   return {
     worldName,
     genre,
     theme,
     hudConfig,
-    locations: parsed,
+    locations: normalized,
     manifest,
   };
 }
@@ -1228,22 +1229,14 @@ export function manifestToLocations(
     });
   });
 
-  // Validate bidirectional connections cleanly
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  nodes.forEach((loc, idx) => {
-    loc.connections = loc.connections.filter((cid) => cid !== loc.id && byId.has(cid));
-    if (loc.connections.length === 0 && nodes.length > 1) {
+  const hasAnyConn = nodes.some((n) => n.connections.length > 0);
+  if (!hasAnyConn && nodes.length > 1) {
+    nodes.forEach((loc, idx) => {
       if (idx > 0) loc.connections.push(nodes[idx - 1].id);
       if (idx < nodes.length - 1) loc.connections.push(nodes[idx + 1].id);
-    }
-    for (const cid of loc.connections) {
-      const target = byId.get(cid);
-      if (target && !target.connections.includes(loc.id)) {
-        target.connections.push(loc.id);
-      }
-    }
-  });
+    });
+  }
 
-  return nodes;
+  return normalizeLocationGraph(nodes, nodes[0]?.id);
 }
 

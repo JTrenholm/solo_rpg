@@ -277,6 +277,7 @@ export default function App() {
         if (!cur) return prev;
         const draft = ensureCampaignFields(JSON.parse(JSON.stringify(cur)) as Campaign);
         updater(draft);
+        ensureCampaignFields(draft);
         draft.updatedAt = Date.now();
         void campaignDB.put(draft);
         return { ...prev, [activeSlotId]: draft };
@@ -287,11 +288,16 @@ export default function App() {
 
   const maybeCompressMemory = useCallback(
     async (campSnapshot: Campaign, force = false) => {
-      const interval = settings.compactMode ? 6 : 10;
+      const interval = settings.compactMode ? 4 : 8;
+      const minTurns = settings.compactMode ? 6 : 10;
       const playableTurns = campSnapshot.chat.filter(
         (m) => m.role === 'gm' || m.role === 'player' || m.role === 'roll'
       );
-      if (!force && (campSnapshot.turnCount - (campSnapshot.lastCompressedTurn || 0) < interval || playableTurns.length < 10)) {
+      if (
+        !force &&
+        (campSnapshot.turnCount - (campSnapshot.lastCompressedTurn || 0) < interval ||
+          playableTurns.length < minTurns)
+      ) {
         return;
       }
       const keepRecent = settings.compactMode ? 6 : 12;
@@ -459,9 +465,9 @@ export default function App() {
         const playablePrior = working.chat
           .filter((m) => m.role === 'gm' || m.role === 'player' || m.role === 'roll')
           .slice(0, -1);
-        const history = packRollingHistory(playablePrior, compact ? 1600 : 4800);
+        const history = packRollingHistory(playablePrior, compact ? 2600 : 5600);
 
-        const chronicleSlice = working.chronicle.slice(compact ? -5 : -12);
+        const chronicleSlice = working.chronicle.slice(compact ? -6 : -14);
         const chronTxt = chronicleSlice.length
           ? `\nCHRONICLE:\n${chronicleSlice.map((c) => `[${c.turnRange}] ${c.summary}`).join('\n')}`
           : '';
@@ -470,12 +476,12 @@ export default function App() {
           ? `\nLORE:\n${relLore.map((l) => `• ${l.title}: ${l.summary}`).join('\n')}`
           : '';
         const extraWorld = compact
-          ? extractExtraWorldSnippet(working.worldMd || settings.worldMd, 4000, working, trimmed)
+          ? extractExtraWorldSnippet(working.worldMd || settings.worldMd, 4200, working, trimmed)
           : '';
         const extraTxt = extraWorld ? `\nSCENE_WORLD_REF:\n${extraWorld}` : '';
         const liveJson = JSON.stringify(buildCompactStateSnapshot(working, compact));
 
-        const finalUserMsg = `LIVE_STATE:${liveJson}${chronTxt}${loreTxt}${extraTxt}\n\nPLAYER_INPUT:\n${trimmed}\n\n[Narrate strictly in SECOND PERSON ("you"/"your"). Keep prose punchy and end with <<<STATE>>>...<<<END>>>.]`;
+        const finalUserMsg = `LIVE_STATE:${liveJson}${chronTxt}${loreTxt}${extraTxt}\n\nPLAYER_INPUT:\n${trimmed}\n\n[Stay strictly consistent with LIVE_STATE, CHRONICLE, present NPCs, injuries, debts, and connected map exits. Narrate strictly in SECOND PERSON ("you"/"your") and end with <<<STATE>>>...<<<END>>>.]`;
         const messages = [...history, { role: 'user' as const, text: finalUserMsg }];
 
         const depth =
@@ -938,6 +944,7 @@ export default function App() {
         return;
       }
       updateActiveCampaign((draft) => {
+        const prevWorldName = draft.worldName;
         draft.worldName = parsed.worldName;
         draft.worldMd = md;
         draft.rulesMd = adaptedRules;
@@ -962,7 +969,39 @@ export default function App() {
           if (draft.turnCount === 0) {
             const firstLoc = parsed.locations[0];
             const secondLoc = parsed.locations[1];
+            const worldChanged = prevWorldName.toLowerCase() !== parsed.worldName.toLowerCase();
             draft.sceneState.objective = `Explore ${firstLoc.name} and pick your opening lead`;
+            if (worldChanged) {
+              draft.sceneState.presentNpcs = [];
+              draft.sceneState.facts = [
+                `You are currently in ${firstLoc.name} (${parsed.worldName}).`,
+                firstLoc.pois?.length
+                  ? `Notable landmarks nearby: ${firstLoc.pois.slice(0, 3).join(', ')}.`
+                  : firstLoc.subtitle || `Local faction presence: ${firstLoc.faction}.`,
+              ];
+              // Strip Brindleford starter-only fixtures so Turn 1 never bleeds fantasy tavern canon into sci-fi/cyberpunk/custom worlds
+              const starterNpcIds = new Set(['npc_marta', 'npc_garrik', 'npc_elara', 'npc_fenwick']);
+              const starterMsgIds = new Set(['msg_1', 'msg_2']);
+              const starterScIds = new Set(['sc_1', 'sc_2']);
+              draft.npcs = draft.npcs.filter((n) => !starterNpcIds.has(n.id));
+              draft.messages = draft.messages.filter((m) => !starterMsgIds.has(m.id));
+              draft.scanner = draft.scanner.filter((s) => !starterScIds.has(s.id));
+              if (draft.character.complication.includes('Marta Greaves')) {
+                draft.character.complication = `Looking for your first real break in ${parsed.worldName}.`;
+              }
+              if (draft.chat.length === 1 && draft.chat[0].id === 'gm_opening') {
+                const poiList = firstLoc.pois?.length
+                  ? ` Nearby stand **${firstLoc.pois.slice(0, 3).join('**, **')}**.`
+                  : '';
+                const exitHint = secondLoc
+                  ? ` Routes branch outward toward **${secondLoc.name}** and the wider sector.`
+                  : '';
+                draft.chat[0] = {
+                  ...draft.chat[0],
+                  text: `You stand at the threshold of **${firstLoc.name}** in **${parsed.worldName}**. ${firstLoc.subtitle || 'The area hums with quiet tension and opportunity.'}${poiList}\n\nYour pouch holds **${formatMoney(draft.character.currency1, parsed.hudConfig.currency1Symbol)}**, and the local ${parsed.hudConfig.localThreatLabel.toLowerCase()} sits at **${firstLoc.threat}/5**.${exitHint} What is your first move?`,
+                };
+              }
+            }
             draft.suggestedChoices = [
               `Survey ${firstLoc.name} and talk to the locals for leads`,
               secondLoc
@@ -1221,6 +1260,12 @@ export default function App() {
                 streamingStatus={streamingStatus}
                 errorBanner={errorBanner}
                 moodInfo={moodInfo}
+                showActionTray={settings.showActionTray}
+                onToggleActionTray={() => {
+                  const next = !settings.showActionTray;
+                  updateSettings({ showActionTray: next });
+                  showToast(next ? 'Auto action tray shown.' : 'Auto action tray hidden.');
+                }}
                 onCycleMood={handleCycleMood}
                 onRetryFailed={() => {
                   const retry = lastFailedRef.current;

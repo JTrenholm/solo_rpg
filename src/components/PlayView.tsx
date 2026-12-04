@@ -4,6 +4,8 @@ import {
   ChevronDown,
   ChevronRight,
   Dices,
+  Eye,
+  EyeOff,
   Flame,
   KeyRound,
   MapPin,
@@ -36,6 +38,8 @@ interface Props {
   streamingStatus: string;
   errorBanner: PlayErrorInfo | null;
   moodInfo?: ActiveMoodInfo;
+  showActionTray: boolean;
+  onToggleActionTray: () => void;
   onCycleMood?: () => void;
   onRetryFailed: () => void;
   onOpenApiKeySettings: () => void;
@@ -61,6 +65,8 @@ export const PlayView: React.FC<Props> = ({
   streamingStatus,
   errorBanner,
   moodInfo,
+  showActionTray,
+  onToggleActionTray,
   onCycleMood,
   onRetryFailed,
   onOpenApiKeySettings,
@@ -646,9 +652,12 @@ export const PlayView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Suggested Choices */}
-      {(showContinue || choices.length > 0) && (
-        <div className="px-3 sm:px-4 pt-2 pb-1 bg-[var(--surface)] border-t border-[var(--border)] flex flex-wrap gap-2 shrink-0 min-w-0 w-full">
+      {/* Suggested Choices (Auto Action Tray — toggleable; cut-off recovery button always stays accessible) */}
+      {(showContinue || (showActionTray && choices.length > 0)) && (
+        <div
+          data-testid="auto-action-tray"
+          className="px-3 sm:px-4 pt-2 pb-1 bg-[var(--surface)] border-t border-[var(--border)] flex flex-wrap gap-2 shrink-0 min-w-0 w-full"
+        >
           {showContinue && (
             <button
               type="button"
@@ -660,16 +669,18 @@ export const PlayView: React.FC<Props> = ({
               Continue cut-off scene
             </button>
           )}
-          {choices.map((ch, idx) => (
-            <button
-              key={idx}
-              type="button"
-              onClick={() => onSendTurn(ch)}
-              className="min-h-[38px] max-w-full px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--bg)] border border-[var(--border)] text-[var(--text)] hover:border-[var(--accent)] hover:bg-[var(--surface-alt)] text-left whitespace-normal break-words transition-colors cursor-pointer"
-            >
-              {ch}
-            </button>
-          ))}
+          {showActionTray &&
+            choices.map((ch, idx) => (
+              <button
+                key={idx}
+                type="button"
+                data-testid={`action-choice-${idx}`}
+                onClick={() => onSendTurn(ch)}
+                className="min-h-[38px] max-w-full px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--bg)] border border-[var(--border)] text-[var(--text)] hover:border-[var(--accent)] hover:bg-[var(--surface-alt)] text-left whitespace-normal break-words transition-colors cursor-pointer"
+              >
+                {ch}
+              </button>
+            ))}
         </div>
       )}
 
@@ -744,12 +755,12 @@ export const PlayView: React.FC<Props> = ({
         )}
 
         <div className="flex items-center justify-between gap-2 mb-2">
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-wrap">
             <button
               type="button"
               onClick={() => setDiceOpen((prev) => !prev)}
               aria-expanded={diceOpen}
-              className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`inline-flex items-center gap-1 sm:gap-1.5 min-h-[34px] px-2 sm:px-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 diceOpen
                   ? 'bg-[var(--accent)] text-[#0b0d11] border-[var(--accent)]'
                   : 'bg-[var(--surface-alt)] border-[var(--border)] text-[var(--text)] hover:border-[var(--accent)]'
@@ -762,7 +773,7 @@ export const PlayView: React.FC<Props> = ({
               type="button"
               disabled={isBusy || campaign.status === 'DEAD' || campaign.undoStack.length === 0}
               onClick={onUndo}
-              className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 min-h-[34px] px-2 sm:px-2.5 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer whitespace-nowrap"
             >
               <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Undo</span>
@@ -771,23 +782,42 @@ export const PlayView: React.FC<Props> = ({
               type="button"
               disabled={isBusy || campaign.status === 'DEAD' || campaign.undoStack.length === 0}
               onClick={onReroll}
-              className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 min-h-[34px] px-2 sm:px-2.5 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer whitespace-nowrap"
             >
               <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Reroll</span>
+            </button>
+            <button
+              type="button"
+              data-testid="toggle-action-tray-btn"
+              aria-pressed={showActionTray}
+              title={showActionTray ? 'Hide auto-suggested action tray' : 'Show auto-suggested action tray'}
+              onClick={onToggleActionTray}
+              className={`inline-flex items-center gap-1 min-h-[34px] px-2 sm:px-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                showActionTray
+                  ? 'bg-[var(--surface-alt)] border-[var(--border)] text-[var(--text)] hover:border-[var(--accent)]'
+                  : 'bg-[var(--bg)] border-[var(--border)] text-[var(--muted)] hover:text-[var(--text)] hover:border-[var(--accent)]'
+              }`}
+            >
+              {showActionTray ? (
+                <Eye className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+              ) : (
+                <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>Actions</span>
             </button>
             {isBusy && (
               <button
                 type="button"
                 onClick={onCancelGen}
-                className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-[var(--danger)]/15 border border-[var(--danger)]/60 text-xs font-semibold text-[#fca5a5] cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 min-h-[34px] px-2 sm:px-2.5 rounded-lg bg-[var(--danger)]/15 border border-[var(--danger)]/60 text-xs font-semibold text-[#fca5a5] cursor-pointer whitespace-nowrap"
               >
                 <Square className="w-3 h-3 fill-current" aria-hidden="true" />
                 <span>Stop</span>
               </button>
             )}
           </div>
-          <span className="font-mono-tab text-[11px] text-[var(--muted)] whitespace-nowrap">
+          <span className="hidden sm:inline font-mono-tab text-[11px] text-[var(--muted)] whitespace-nowrap shrink-0">
             Turn {campaign.turnCount}
           </span>
         </div>

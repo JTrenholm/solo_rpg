@@ -832,10 +832,18 @@ export function buildTopoAtlas(
       ])
     );
   } else {
-    const riverTargets = locations
+    const rawRiverTargets = locations
       .map((l) => locTopo[l.id])
       .filter((t) => t.biome === 'river' || t.biome === 'coast' || t.biome === 'crypt' || t.biome === 'village')
       .sort((a, b) => a.wx - b.wx);
+
+    // Keep waterway stations spaced horizontally so river curves never fold back awkwardly
+    const riverTargets: LocationTopoInfo[] = [];
+    for (const rt of rawRiverTargets) {
+      if (riverTargets.length === 0 || rt.wx - riverTargets[riverTargets.length - 1].wx >= 8) {
+        riverTargets.push(rt);
+      }
+    }
 
     if (riverTargets.length >= 2) {
       const mainPts: MapPoint[] = [
@@ -1001,18 +1009,51 @@ export function buildTopoAtlas(
   const pois: PoiSatellite[] = [];
   for (const loc of locations) {
     const info = locTopo[loc.id];
+    const otherNodes = locations
+      .filter((other) => other.id !== loc.id)
+      .map((other) => locTopo[other.id]);
     const list = (loc.pois || []).slice(0, 5);
     const count = list.length;
     list.forEach((poiName, idx) => {
       const t = count === 1 ? 0.5 : idx / (count - 1);
-      const angle = -Math.PI * 0.92 + t * (Math.PI * 0.84);
-      const r = 10.2 + (idx % 2) * 2.2;
+      const preferredAngle = -Math.PI * 0.92 + t * (Math.PI * 0.84);
+      const r = 10.2 + (idx % 2) * 2.0;
+
+      // Test preferred angle + small angular offsets to stay clear of neighboring nodes & POIs
+      let bestX = Math.max(8, Math.min(MAP_WORLD_W - 8, info.wx + Math.cos(preferredAngle) * r));
+      let bestY = Math.max(6, Math.min(MAP_WORLD_H - 6, info.wy + Math.sin(preferredAngle) * r * 0.85));
+      let bestScore = -Infinity;
+
+      const angleOffsets = [0, 0.35, -0.35, 0.75, -0.75, Math.PI * 0.5, -Math.PI * 0.5, Math.PI];
+      for (const off of angleOffsets) {
+        const ang = preferredAngle + off;
+        const cx = Math.max(8, Math.min(MAP_WORLD_W - 8, info.wx + Math.cos(ang) * r));
+        const cy = Math.max(6, Math.min(MAP_WORLD_H - 6, info.wy + Math.sin(ang) * r * 0.85));
+        const minNodeDist = otherNodes.reduce(
+          (acc, n) => Math.min(acc, Math.hypot(cx - n.wx, cy - n.wy)),
+          99
+        );
+        const minPoiDist = pois.reduce(
+          (acc, p) => Math.min(acc, Math.hypot(cx - p.x, cy - p.y)),
+          99
+        );
+        const score =
+          Math.min(minNodeDist, 14) * 2.0 +
+          Math.min(minPoiDist, 9) * 1.6 -
+          Math.abs(off) * 1.4;
+        if (score > bestScore) {
+          bestScore = score;
+          bestX = cx;
+          bestY = cy;
+        }
+      }
+
       pois.push({
         id: `${loc.id}_poi_${idx}`,
         locId: loc.id,
         name: poiName,
-        x: Number(Math.max(8, Math.min(MAP_WORLD_W - 8, info.wx + Math.cos(angle) * r)).toFixed(1)),
-        y: Number(Math.max(6, Math.min(MAP_WORLD_H - 6, info.wy + Math.sin(angle) * r * 0.85)).toFixed(1)),
+        x: Number(bestX.toFixed(1)),
+        y: Number(bestY.toFixed(1)),
       });
     });
   }

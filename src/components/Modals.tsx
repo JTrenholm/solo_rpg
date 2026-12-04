@@ -1067,14 +1067,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               <div className="pt-3 border-t border-[var(--border)] space-y-2.5 text-sm text-[var(--text)]">
-                <div className="text-xs font-semibold text-[var(--muted)]">Immersion & Feedback</div>
+                <div className="text-xs font-semibold text-[var(--muted)]">Immersion &amp; Feedback</div>
+                <label className="flex items-center gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="settings-action-tray-toggle"
+                    checked={settings.showActionTray}
+                    onChange={(e) => onUpdateSettings({ showActionTray: e.target.checked })}
+                  />
+                  <span>Show auto-suggested action tray above composer</span>
+                </label>
                 <label className="flex items-center gap-2.5 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={settings.godMode}
                     onChange={(e) => onUpdateSettings({ godMode: e.target.checked })}
                   />
-                  <span>God Mode (allow direct stat, skill & item edits)</span>
+                  <span>God Mode (allow direct stat, skill &amp; item edits)</span>
                 </label>
                 <label className="flex items-center gap-2.5 cursor-pointer">
                   <input

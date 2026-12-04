@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createStarterCampaign, DEFAULT_RULES_MD, DEFAULT_WORLD_MD } from './defaults';
+import { createStarterCampaign, DEFAULT_RULES_MD, DEFAULT_WORLD_MD, defaultSettings } from './defaults';
+import { normalizeLocationGraph, placeNewLocationCoords } from './mapGraph';
 import {
   applyStateDeltas,
+  buildCompactStateSnapshot,
   buildEmptyCampaign,
+  buildStaticSystemPrompt,
   ensureCampaignFields,
   formatMoney,
   parseGameplayOutput,
@@ -12,11 +15,13 @@ import {
   rollDiceExpr,
   sanitizeBootstrappedCharacter,
 } from './rpgEngine';
-import type { Campaign } from './types';
+import { buildTopoAtlas, computeShortestHops } from './topoMap';
+import type { Campaign, LocationNode } from './types';
 import {
   adaptRulesIfAutoManaged,
   ensureWcagThemePalette,
   inferSceneMood,
+  manifestToLocations,
   parseWorldGuideLocations,
 } from './worldAtmosphere';
 
@@ -233,7 +238,8 @@ test('ensureCampaignFields repairs corrupted stats, NaN values, dangling connect
   assert.equal(repaired.character.transportLocationId, repaired.locations[0].id);
   assert.equal(repaired.character.skills[0].value, 95);
   assert.equal(repaired.character.skills[1].value, 25);
-  assert.deepEqual(repaired.locations[0].connections, ['whisperwood']);
+  // Self-loop ('brindleford') and dangling ref ('ghost_zone') stripped; reciprocal link from 'stonebridge' restored
+  assert.deepEqual(repaired.locations[0].connections, ['whisperwood', 'stonebridge']);
   assert.equal(repaired.clock.day, 1);
   assert.equal(repaired.clock.minutes, ((9999 % 1440) + 1440) % 1440);
 });
@@ -439,3 +445,235 @@ test('parseGameplayOutput cleanly strips malformed or partial state blocks', () 
   assert.equal(broken.narrative, 'You duck behind the crate.');
   assert.equal(broken.state_deltas, null);
 });
+
+/* --------------------------------------------------------------------------
+   7. COHESIVE MAP BUILDING & GRAPH INTEGRITY
+   -------------------------------------------------------------------------- */
+test('normalizeLocationGraph enforces bidirectional routes, bridges islands, and prevents node stacking', () => {
+  const messy: LocationNode[] = [
+    {
+      id: 'hub',
+      name: 'Central Hub',
+      subtitle: 'Safe zone',
+      x: 50,
+      y: 31,
+      faction: 'Neutral',
+      threat: 0,
+      surveillance: 'Safe',
+      connections: ['alley'], // one-way only
+      pois: [],
+    },
+    {
+      id: 'alley',
+      name: 'Back Alley',
+      subtitle: 'Narrow lane',
+      x: 50, // stacked right on top of hub!
+      y: 31,
+      faction: 'Gang',
+      threat: 2,
+      surveillance: 'Low',
+      connections: [],
+      pois: [],
+    },
+    {
+      id: 'island_a',
+      name: 'Forgotten Pier',
+      subtitle: 'Isolated pair A',
+      x: 80,
+      y: 45,
+      faction: 'Smugglers',
+      threat: 3,
+      surveillance: 'High',
+      connections: ['island_b'],
+      pois: [],
+    },
+    {
+      id: 'island_b',
+      name: 'Lighthouse Point',
+      subtitle: 'Isolated pair B',
+      x: 82, // too close to island_a
+      y: 45,
+      faction: 'Smugglers',
+      threat: 4,
+      surveillance: 'High',
+      connections: ['island_a'],
+      pois: [],
+    },
+  ];
+
+  const normalized = normalizeLocationGraph(messy, 'hub');
+  assert.equal(normalized.length, 4);
+
+  // Bidirectional symmetry for every edge
+  const byId = new Map(normalized.map((n) => [n.id, n]));
+  for (const node of normalized) {
+    for (const cid of node.connections) {
+      assert.ok(byId.get(cid)?.connections.includes(node.id), `Missing reverse link ${cid} -> ${node.id}`);
+    }
+  }
+
+  // Single connected graph: every node reachable from hub
+  for (const node of normalized) {
+    const hops = computeShortestHops(normalized, 'hub', node.id);
+    assert.ok(hops !== null, `Node ${node.id} is disconnected from hub`);
+  }
+
+  // Zero stacked/overlapping nodes
+  for (let i = 0; i < normalized.length; i++) {
+    for (let j = i + 1; j < normalized.length; j++) {
+      const dist = Math.hypot(normalized[i].x - normalized[j].x, normalized[i].y - normalized[j].y);
+      assert.ok(dist >= 13, `Nodes ${normalized[i].id} and ${normalized[j].id} overlap (dist=${dist.toFixed(1)})`);
+    }
+  }
+});
+
+test('applyStateDeltas creates & moves to new AI location in same turn without stacking or breaking links', () => {
+  const camp = createStarterCampaign(1);
+  camp.character.locationId = 'whisperwood';
+
+  applyStateDeltas(camp, {
+    locations_upsert: [
+      {
+        id: 'hidden_hollow',
+        name: 'Smuggler Hollow',
+        subtitle: 'Dry side tunnel beneath mossy roots.',
+        faction: 'Rust-Tooth Goblins',
+        threat: 2,
+        // No x/y and no explicit connections -> should auto-place clear of all nodes and connect to whisperwood
+      },
+    ],
+    location_id: 'hidden_hollow',
+  });
+
+  assert.equal(camp.character.locationId, 'hidden_hollow');
+  const hollow = camp.locations.find((l) => l.id === 'hidden_hollow');
+  const whisperwood = camp.locations.find((l) => l.id === 'whisperwood');
+  assert.ok(hollow);
+  assert.ok(hollow.connections.includes('whisperwood'));
+  assert.ok(whisperwood?.connections.includes('hidden_hollow'));
+
+  // Verify no overlap with existing locations
+  for (const other of camp.locations) {
+    if (other.id === hollow.id) continue;
+    const dist = Math.hypot(hollow.x - other.x, hollow.y - other.y);
+    assert.ok(dist >= 13, `New location ${hollow.id} collided with ${other.id} (dist=${dist.toFixed(1)})`);
+  }
+});
+
+test('parseWorldGuideLocations handles 11+ regions and named connections without stacking or orphans', () => {
+  const bigWorld = `# WORLD GUIDE: Eleven Isles
+Currency: Pearls (prl)
+## Regions
+1. Port Dawn (Safe Hub, Threat 0/5): Harbor Market. Connects: Coral Spit, Windward Rock.
+2. Coral Spit (Threat 1/5): Reef Shallows. Connects: Port Dawn.
+3. Windward Rock (Threat 1/5): Signal Cairn. Connects: Port Dawn.
+4. Sunken Atoll (Threat 2/5): Barnacle Arch. Connects: Mist Shoals.
+5. Mist Shoals (Threat 2/5): Driftwood Pier. Connects: Sunken Atoll.
+6. Iron Kelp Bay (Threat 3/5): Wreck Hull.
+7. Siren Crag (Threat 3/5): Echo Cave.
+8. Ash Caldera (Threat 4/5): Lava Vent.
+9. Storm Spire (Threat 4/5): Brass Beacon.
+10. Deep Trench (Threat 5/5): Leviathan Bones.
+11. Quiet Cove (Safe Hub, Threat 0/5): Salt Cistern.`;
+
+  const parsed = parseWorldGuideLocations(bigWorld, DEFAULT_RULES_MD);
+  assert.equal(parsed.locations.length, 11);
+  // Every island must be reachable from the first island
+  for (const loc of parsed.locations) {
+    assert.ok(
+      computeShortestHops(parsed.locations, parsed.locations[0].id, loc.id) !== null,
+      `Location ${loc.id} is unreachable`
+    );
+  }
+  // Named connection "Coral Spit" resolved cleanly to Port Dawn
+  const portDawn = parsed.locations[0];
+  const coralSpit = parsed.locations.find((l) => l.name === 'Coral Spit')!;
+  assert.ok(portDawn.connections.includes(coralSpit.id));
+
+  // Verify manifestToLocations and buildTopoAtlas run cleanly on 11 nodes
+  const fromManifest = manifestToLocations(parsed.manifest.map, parsed.genre);
+  assert.equal(fromManifest.length, 11);
+  const atlas = buildTopoAtlas(parsed.worldName, fromManifest, fromManifest[0].id, bigWorld);
+  assert.ok(atlas.routes.length >= 10);
+
+  // Verify placeNewLocationCoords returns deterministic bounds
+  const pt = placeNewLocationCoords(fromManifest, [fromManifest[0].id], fromManifest[0].id, 'extra_isle');
+  assert.ok(pt.x >= 12 && pt.x <= 88 && pt.y >= 10 && pt.y <= 52);
+});
+
+/* --------------------------------------------------------------------------
+   8. STORY DRIFT PREVENTION & AUTO ACTION TRAY PREFERENCE
+   -------------------------------------------------------------------------- */
+test('applyStateDeltas preserves ongoing scene facts and clears stale NPCs on location change', () => {
+  const camp = createStarterCampaign(1);
+  const initialFactCount = camp.sceneState.facts.length;
+  assert.ok(initialFactCount >= 3);
+
+  // 1. Staying in the same location & emitting 1 new incremental fact merges instead of wiping old facts
+  applyStateDeltas(camp, {
+    scene: {
+      facts: ['The bruised scout slid a charcoal map half-way across the table.'],
+    },
+  });
+  assert.ok(
+    camp.sceneState.facts.some((f) => f.includes('12 gp slate')),
+    'Prior canon fact should be preserved when adding 1 incremental fact'
+  );
+  assert.ok(
+    camp.sceneState.facts.some((f) => f.includes('charcoal map half-way')),
+    'New incremental fact should be appended'
+  );
+
+  // 2. Empty facts array in same room does NOT wipe canon facts
+  const beforeEmpty = [...camp.sceneState.facts];
+  applyStateDeltas(camp, { scene: { facts: [] } });
+  assert.deepEqual(camp.sceneState.facts, beforeEmpty);
+
+  // 3. Moving to a new location without explicit present_npcs clears stale old-room NPCs
+  applyStateDeltas(camp, {
+    location_id: 'whisperwood',
+    scene: {
+      objective: 'Track goblin bootprints down Whisperwood Trail',
+      facts: ['Cold drizzle drips from the pine canopy.'],
+    },
+  });
+  assert.equal(camp.character.locationId, 'whisperwood');
+  assert.deepEqual(camp.sceneState.presentNpcs, []);
+  assert.deepEqual(camp.sceneState.facts, ['Cold drizzle drips from the pine canopy.']);
+});
+
+test('buildCompactStateSnapshot anchors exits, NPC debts, dead NPCs, and last narrative beat', () => {
+  const camp = createStarterCampaign(1);
+  camp.npcs.push({
+    id: 'npc_fallen',
+    name: 'Vorn the Guide',
+    role: 'Scout',
+    faction: 'Brindleford',
+    trust: 20,
+    status: 'DEAD',
+    location: 'Whisperwood Trail',
+    debt: '',
+    notes: 'Ambushed near the watchtower.',
+  });
+
+  const snap = buildCompactStateSnapshot(camp, true);
+  assert.ok(snap.loc && Array.isArray(snap.loc.exits) && snap.loc.exits.length >= 2);
+  assert.ok(snap.loc.exits.some((e) => e.startsWith('whisperwood:')));
+  assert.ok(snap.npcs.some((n) => n.name === 'Marta Greaves' && n.debt?.includes('12 gp')));
+  assert.ok(Array.isArray(snap.dead_npcs) && snap.dead_npcs.includes('Vorn the Guide'));
+  assert.ok(typeof snap.last_beat === 'string' && snap.last_beat.length > 20);
+});
+
+test('showActionTray defaults to true and adjusts GM system prompt when hidden', () => {
+  const settings = defaultSettings();
+  assert.equal(settings.showActionTray, true);
+
+  const camp = createStarterCampaign(1);
+  const promptShown = buildStaticSystemPrompt(camp, { ...settings, showActionTray: true });
+  const promptHidden = buildStaticSystemPrompt(camp, { ...settings, showActionTray: false });
+
+  assert.ok(promptShown.includes('ALWAYS GIVE 3 DISTINCT CHOICES'));
+  assert.ok(promptHidden.includes('ACTION TRAY HIDDEN'));
+  assert.ok(promptHidden.includes('"choices":[]'));
+});
+
