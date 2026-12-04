@@ -95,9 +95,30 @@ export const PlayView: React.FC<Props> = ({
   const [lockSettledVerdict, setLockSettledVerdict] = useState<DisplayRoll | null>(null);
 
   const rollSeqRef = useRef(1);
+  const lockRollTimerRef = useRef<number | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Clean up any pending roll timer on unmount or when switching campaign slots
+  useEffect(() => {
+    if (lockRollTimerRef.current) {
+      window.clearTimeout(lockRollTimerRef.current);
+      lockRollTimerRef.current = null;
+    }
+    setLockRolling(false);
+    setLockRollReq(null);
+    setLockPendingVerdict(null);
+    setLockSettledVerdict(null);
+    setTrayRolling(false);
+    setTrayRollReq(null);
+    return () => {
+      if (lockRollTimerRef.current) {
+        window.clearTimeout(lockRollTimerRef.current);
+        lockRollTimerRef.current = null;
+      }
+    };
+  }, [campaign?.slotId]);
 
   useEffect(() => {
     const el = chatScrollRef.current;
@@ -148,8 +169,12 @@ export const PlayView: React.FC<Props> = ({
   };
 
   const handleRollTray = (expr: string) => {
+    if (trayRolling) return;
     const result = rollDiceExpr(expr);
-    if (!result) return;
+    if (!result) {
+      setTrayDetail('Invalid dice (try 2d6+3 or d100)');
+      return;
+    }
     setTrayRolling(true);
     setTrayDetail('Rolling...');
     setTrayPendingDetail(result.detail);
@@ -223,7 +248,9 @@ export const PlayView: React.FC<Props> = ({
       onVibrate([60, 40, 60]);
     }
 
-    window.setTimeout(() => {
+    if (lockRollTimerRef.current) window.clearTimeout(lockRollTimerRef.current);
+    lockRollTimerRef.current = window.setTimeout(() => {
+      lockRollTimerRef.current = null;
       setLockRolling(false);
       setLockRollReq(null);
       setLockPendingVerdict(null);
@@ -242,56 +269,59 @@ export const PlayView: React.FC<Props> = ({
     return <Sun className="w-3.5 h-3.5 text-[var(--muted)]" aria-hidden="true" />;
   };
 
+  const displayLoc = curLoc || campaign.locations[0] || null;
+
   return (
     <div className="flex flex-col flex-1 min-h-0 min-w-0 w-full">
-      {/* Live Scene Strip */}
-      {curLoc && (
-        <div className="w-full min-w-0 flex items-center justify-between gap-2 px-3 sm:px-4 py-1.5 bg-[var(--surface-alt)] border-b border-[var(--border)] shrink-0 overflow-hidden">
+      {/* Live Scene Strip (always visible so Mood Lighting & Map controls remain accessible) */}
+      <div
+        data-testid="live-scene-strip"
+        className="w-full min-w-0 flex items-center justify-between gap-2 px-3 sm:px-4 py-1.5 bg-[var(--surface-alt)] border-b border-[var(--border)] shrink-0 overflow-hidden"
+      >
+        <button
+          type="button"
+          onClick={onOpenMap}
+          className="flex items-center gap-1.5 min-w-0 flex-1 text-xs text-left hover:text-[var(--accent)] transition-colors cursor-pointer overflow-hidden py-0.5"
+        >
+          <MapPin className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" aria-hidden="true" />
+          <span className="font-semibold text-[var(--text)] whitespace-nowrap shrink-0">
+            {displayLoc?.name || campaign.worldName}
+          </span>
+          {(campaign.sceneState?.objective || displayLoc?.subtitle) && (
+            <>
+              <span className="text-[var(--muted)] shrink-0" aria-hidden="true">·</span>
+              <span className="text-[var(--muted)] truncate min-w-0">
+                {campaign.sceneState?.objective || displayLoc?.subtitle}
+              </span>
+            </>
+          )}
+        </button>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {moodInfo && onCycleMood && (
+            <button
+              type="button"
+              data-testid="mood-lighting-btn"
+              onClick={onCycleMood}
+              title={`Mood lighting (${moodInfo.isAuto ? 'Auto' : 'Pinned'}): ${moodInfo.label} — ${moodInfo.sublabel}. Tap to cycle.`}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[11px] font-medium text-[var(--text)] hover:border-[var(--accent)] transition-colors cursor-pointer"
+            >
+              {renderMoodIcon(moodInfo.key)}
+              <span className="hidden sm:inline whitespace-nowrap">
+                {moodInfo.isAuto ? moodInfo.label : `${moodInfo.label} · Pin`}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenMap}
-            className="flex items-center gap-1.5 min-w-0 flex-1 text-xs text-left hover:text-[var(--accent)] transition-colors cursor-pointer overflow-hidden py-0.5"
+            className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--muted)] hover:text-[var(--text)] shrink-0 lg:hidden cursor-pointer"
           >
-            <MapPin className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" aria-hidden="true" />
-            <span className="font-semibold text-[var(--text)] whitespace-nowrap shrink-0">
-              {curLoc.name}
-            </span>
-            {(campaign.sceneState?.objective || curLoc.subtitle) && (
-              <>
-                <span className="text-[var(--muted)] shrink-0" aria-hidden="true">·</span>
-                <span className="text-[var(--muted)] truncate min-w-0">
-                  {campaign.sceneState?.objective || curLoc.subtitle}
-                </span>
-              </>
-            )}
+            Map
+            <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {moodInfo && onCycleMood && (
-              <button
-                type="button"
-                data-testid="mood-lighting-btn"
-                onClick={onCycleMood}
-                title={`Mood lighting (${moodInfo.isAuto ? 'Auto' : 'Pinned'}): ${moodInfo.label} — ${moodInfo.sublabel}. Tap to cycle.`}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[11px] font-medium text-[var(--text)] hover:border-[var(--accent)] transition-colors cursor-pointer"
-              >
-                {renderMoodIcon(moodInfo.key)}
-                <span className="hidden sm:inline whitespace-nowrap">
-                  {moodInfo.isAuto ? moodInfo.label : `${moodInfo.label} · Pin`}
-                </span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onOpenMap}
-              className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--muted)] hover:text-[var(--text)] shrink-0 lg:hidden cursor-pointer"
-            >
-              Map
-              <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-          </div>
         </div>
-      )}
+      </div>
 
       {/* Tactical Combat Banner */}
       {campaign.combat?.active && (
@@ -691,8 +721,9 @@ export const PlayView: React.FC<Props> = ({
               />
               <button
                 type="button"
+                disabled={trayRolling}
                 onClick={() => handleRollTray(customExpr || '2d6')}
-                className="min-h-[38px] px-3 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold hover:border-[var(--accent)] cursor-pointer whitespace-nowrap"
+                className="min-h-[38px] px-3 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold hover:border-[var(--accent)] disabled:opacity-55 cursor-pointer whitespace-nowrap"
               >
                 Roll
               </button>
@@ -784,7 +815,7 @@ export const PlayView: React.FC<Props> = ({
                 ? 'Character has fallen. Open Roster to continue.'
                 : campaign.pendingRoll
                   ? 'Roll the d100 check above or choose Change Action...'
-                  : 'Act, speak, or type /status, /quests, /memory...'
+                  : 'Act, speak, or /status, /quests...'
             }
             className="flex-1 min-h-[44px] max-h-[120px] resize-none rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3 py-2.5 text-sm text-[var(--text)] placeholder:text-[var(--muted)] focus:outline-none focus:border-[var(--accent)] disabled:opacity-50"
           />

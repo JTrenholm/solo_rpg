@@ -576,13 +576,15 @@ export function inferSceneMood(
     );
 
   // 2. Active Stealth — requires genuine stealth action in the CURRENT turn or an active stealth Roll Lock
+  const inSafeLocation = (curLoc?.threat ?? 0) === 0;
   const activeStealthRoll = Boolean(
     camp.pendingRoll && /stealth|sneak|hide|lockpick|infiltrat|shadow|tail/i.test(camp.pendingRoll.skill)
   );
+  const stealthSearchText = inSafeLocation ? currentTurnText : `${currentTurnText} ${objectiveText}`;
   const currentStealthCue =
     !openDaylightCue &&
     /\b(sneak(?:ing|s)?|crouch(?:ing|ed)?|infiltrat(?:e|ing)|slip(?:ping)?\s+past|stay(?:ing)?\s+unseen|out\s+of\s+sight|creep(?:ing)?\s+quietly|hid(?:e|ing)\s+(?:in|behind|from)|dark\s+alley|ambush(?:ing)?|hushed\s+whispers)\b/.test(
-      `${currentTurnText} ${objectiveText}`
+      stealthSearchText
     );
 
   if (activeStealthRoll || currentStealthCue) {

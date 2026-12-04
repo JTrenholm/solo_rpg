@@ -284,6 +284,17 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
   const [hook, setHook] = useState('');
   const [importNotes, setImportNotes] = useState('');
 
+  useEffect(() => {
+    if (open) {
+      setMode('fresh');
+      setName(QUICK_NAMES[Math.floor(Math.random() * QUICK_NAMES.length)]);
+      setVibeId('wildcard');
+      setConcept('');
+      setHook('');
+      setImportNotes('');
+    }
+  }, [open, slotId, legacyWorld]);
+
   if (!open) return null;
 
   const worldTitle = legacyWorld ? legacyWorld.worldName : detectActiveWorldTitle(worldMd);
@@ -1192,7 +1203,7 @@ export const QuickStatModal: React.FC<QuickStatModalProps> = ({
 
   const applyDelta = (delta: number) => {
     const cur = parseInt(valStr || '0', 10) || 0;
-    const max = field === 'localThreat' ? 5 : field === 'harmTier' ? 4 : 999999;
+    const max = field === 'localThreat' ? 5 : field === 'harmTier' ? 3 : 999999;
     setValStr(String(clamp(cur + delta, 0, max)));
   };
 
@@ -1200,7 +1211,7 @@ export const QuickStatModal: React.FC<QuickStatModalProps> = ({
     e.preventDefault();
     const parsed = parseInt(valStr.trim(), 10);
     if (!Number.isFinite(parsed)) return;
-    const max = field === 'localThreat' ? 5 : field === 'harmTier' ? 4 : 999999;
+    const max = field === 'localThreat' ? 5 : field === 'harmTier' ? 3 : 999999;
     onSave(field, clamp(parsed, 0, max));
     onClose();
   };

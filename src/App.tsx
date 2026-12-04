@@ -59,6 +59,7 @@ import {
   parseGameplayOutput,
   resolvePendingRollFromSheet,
   safeParseJson,
+  sanitizeBootstrappedCharacter,
   selectRelevantLore,
   trimClean,
   uid,
@@ -241,10 +242,21 @@ export default function App() {
       'starlight',
       'off',
     ];
+    const labels: Record<MoodLightingKey, string> = {
+      auto: 'Auto (Reactive)',
+      firelight: 'Firelight',
+      neon: 'Neon Glow',
+      stealth: 'Stealth',
+      tense: 'Tense',
+      combat: 'Combat',
+      starlight: 'Starlight',
+      calm: 'Calm',
+      off: 'Off',
+    };
     const idx = order.indexOf(settings.moodLighting);
     const next = order[(idx + 1) % order.length];
     updateSettings({ moodLighting: next });
-    showToast(`Mood lighting: ${next === 'auto' ? 'Auto (Reactive)' : next}`);
+    showToast(`Mood lighting: ${labels[next]}`);
   }, [settings.moodLighting, showToast, updateSettings]);
 
   const persistCampaign = useCallback(async (next: Campaign) => {
@@ -361,10 +373,16 @@ export default function App() {
   const sendPlayerTurn = useCallback(
     async (
       userText: string,
-      opts?: { isRoll?: boolean; displayRoll?: DisplayRoll; modelOverride?: GeminiModelId }
+      opts?: {
+        isRoll?: boolean;
+        displayRoll?: DisplayRoll;
+        modelOverride?: GeminiModelId;
+        baseCampaignOverride?: Campaign;
+      }
     ) => {
-      if (!campaign || isBusy) return;
-      if (campaign.status === 'DEAD') {
+      const activeCamp = opts?.baseCampaignOverride ?? campaign;
+      if (!activeCamp || isBusy) return;
+      if (activeCamp.status === 'DEAD') {
         setDeathOpen(true);
         return;
       }
@@ -377,7 +395,7 @@ export default function App() {
 
       // Instant local slash commands
       if (!isRoll && trimmed.startsWith('/')) {
-        const slashOut = buildSlashCommandResponse(campaign, trimmed);
+        const slashOut = buildSlashCommandResponse(activeCamp, trimmed);
         if (slashOut) {
           updateActiveCampaign((draft) => {
             draft.chat.push({
@@ -399,11 +417,11 @@ export default function App() {
       }
 
       // Snapshot for undo before mutating
-      const preSnapshot = JSON.parse(JSON.stringify(campaign)) as Campaign;
+      const preSnapshot = JSON.parse(JSON.stringify(activeCamp)) as Campaign;
       const undoEntry = { ...preSnapshot };
       delete (undoEntry as Partial<Campaign>).undoStack;
 
-      const working = ensureCampaignFields(JSON.parse(JSON.stringify(campaign)) as Campaign);
+      const working = ensureCampaignFields(JSON.parse(JSON.stringify(activeCamp)) as Campaign);
       working.undoStack.push(undoEntry);
       if (working.undoStack.length > 10) working.undoStack.shift();
 
@@ -567,13 +585,12 @@ export default function App() {
     });
     await persistCampaign(restored);
 
-    // Wait a tick for state to settle, then resend against restored state
-    window.setTimeout(() => {
-      void sendPlayerTurn(lastInput.text, {
-        isRoll: lastInput.role === 'roll',
-        displayRoll: lastInput.displayRoll,
-      });
-    }, 30);
+    // Resend immediately against the restored campaign snapshot (avoids stale React closure)
+    void sendPlayerTurn(lastInput.text, {
+      isRoll: lastInput.role === 'roll',
+      displayRoll: lastInput.displayRoll,
+      baseCampaignOverride: restored,
+    });
   }, [campaign, isBusy, persistCampaign, sendPlayerTurn, showToast]);
 
   const handleLaunchCampaign = useCallback(
@@ -680,9 +697,11 @@ export default function App() {
         }
 
         if (data.character && typeof data.character === 'object') {
-          camp.character = { ...camp.character, ...(data.character as Partial<Campaign['character']>) };
-          if (!Array.isArray(camp.character.skills)) camp.character.skills = [];
-          if (!Array.isArray(camp.character.injuries)) camp.character.injuries = [];
+          camp.character = sanitizeBootstrappedCharacter(
+            data.character as Partial<Campaign['character']>,
+            camp.character,
+            { isImport: payload.mode === 'import' }
+          );
         }
         if (Array.isArray(data.inventory)) {
           camp.inventory = data.inventory.map((it: Record<string, unknown>) => ({
@@ -925,10 +944,49 @@ export default function App() {
         draft.sessionTheme = parsed.theme;
         draft.hudConfig = parsed.hudConfig;
         draft.manifest = parsed.manifest;
+        draft.pendingRoll = null;
+        draft.combat = {
+          active: false,
+          range: '',
+          cover: '',
+          environment: '',
+          enemies: [],
+        };
+
         if (parsed.locations.length > 0) {
           draft.locations = parsed.locations;
+          const validIds = new Set(parsed.locations.map((l) => l.id));
           draft.character.locationId = parsed.locations[0].id;
           draft.character.transportLocationId = parsed.locations[0].id;
+
+          if (draft.turnCount === 0) {
+            const firstLoc = parsed.locations[0];
+            const secondLoc = parsed.locations[1];
+            draft.sceneState.objective = `Explore ${firstLoc.name} and pick your opening lead`;
+            draft.suggestedChoices = [
+              `Survey ${firstLoc.name} and talk to the locals for leads`,
+              secondLoc
+                ? `Scout the route toward ${secondLoc.name}`
+                : `Check your gear and look for immediate work`,
+              `Lay low and gather rumors before making your first move`,
+            ];
+            draft.jobs = draft.jobs.filter((j) => !j.locationId || validIds.has(j.locationId));
+            if (draft.character.transportName === 'Pack Mule (Bramble)') {
+              const transportByGenre: Record<string, string> = {
+                cyberpunk: 'Street Coupe',
+                scifi: 'Shuttle Pod',
+                noir: 'Trenchcoat Sedan',
+                maritime: 'Harbor Skiff',
+                wasteland: 'Dust Rig',
+                fantasy: 'Pack Mule (Bramble)',
+              };
+              draft.character.transportName = transportByGenre[parsed.genre] || 'Transport';
+            }
+          } else {
+            draft.jobs = draft.jobs.map((j) =>
+              j.locationId && !validIds.has(j.locationId) ? { ...j, locationId: '' } : j
+            );
+          }
         }
       });
       showToast(
@@ -1014,9 +1072,9 @@ export default function App() {
 
       {/* Top Bar — Clean single-row header */}
       <header className="safe-top shrink-0 bg-[var(--surface)]/95 border-b border-[var(--border)] z-20">
-        <div className="max-w-7xl mx-auto h-12 px-3.5 sm:px-5 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="font-display text-base sm:text-lg font-bold tracking-tight text-[var(--text)] whitespace-nowrap shrink-0">
+        <div className="max-w-7xl mx-auto h-12 px-2.5 sm:px-5 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="font-display text-[15px] sm:text-lg font-bold tracking-tight text-[var(--text)] whitespace-nowrap shrink-0">
               Solo Engine
             </span>
             {campaign && (
@@ -1026,25 +1084,25 @@ export default function App() {
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <PWAInstallButton compact />
             {!apiKeySaved && (
               <button
                 type="button"
                 onClick={() => setApiKeyPromptOpen(true)}
                 data-testid="header-api-key-btn"
-                className="min-h-[36px] px-2.5 sm:px-3 rounded-lg bg-[var(--accent)]/15 border border-[var(--accent)] text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/25 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                className="min-h-[34px] sm:min-h-[36px] px-2 sm:px-3 rounded-lg bg-[var(--accent)]/15 border border-[var(--accent)] text-[11px] sm:text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/25 inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer"
               >
-                <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                <KeyRound className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>API Key</span>
               </button>
             )}
             <button
               type="button"
               onClick={() => setRosterOpen(true)}
-              className="min-h-[36px] px-3 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              className="min-h-[34px] sm:min-h-[36px] px-2 sm:px-3 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-[11px] sm:text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)] inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer"
             >
-              <Users className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+              <Users className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" aria-hidden="true" />
               <span>Roster</span>
             </button>
             <button
@@ -1053,9 +1111,9 @@ export default function App() {
                 setSettingsTab('ai');
                 setSettingsOpen(true);
               }}
-              className="min-h-[36px] px-3 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              className="min-h-[34px] sm:min-h-[36px] px-2 sm:px-3 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-[11px] sm:text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)] inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer"
             >
-              <Settings className="w-3.5 h-3.5 text-[var(--muted)]" aria-hidden="true" />
+              <Settings className="w-3.5 h-3.5 text-[var(--muted)] shrink-0" aria-hidden="true" />
               <span>Settings</span>
             </button>
           </div>
@@ -1511,7 +1569,7 @@ export default function App() {
       {toastMsg && (
         <div
           role="status"
-          className="fixed top-14 left-1/2 -translate-x-1/2 z-[100] max-w-[90vw] px-4 py-2 rounded-xl bg-[var(--surface-elev)] border border-[var(--accent)] text-xs font-semibold text-[var(--text)] shadow-xl text-center"
+          className="fixed bottom-16 lg:bottom-5 left-1/2 -translate-x-1/2 z-[100] max-w-[90vw] px-4 py-2 rounded-xl bg-[var(--surface-elev)] border border-[var(--accent)] text-xs font-semibold text-[var(--text)] shadow-xl text-center pointer-events-none"
         >
           {toastMsg}
         </div>

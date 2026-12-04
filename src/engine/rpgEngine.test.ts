@@ -135,14 +135,16 @@ test('applyStateDeltas audits threat math with before->after pills, caps spikes,
   assert.equal(camp.character.localThreat, 2);
   assert.ok(r1.pills.some((p) => p.text === 'Danger +2 (0→2)'));
 
-  // Excessive single-turn jump (+9) is capped to +3 (2 -> 5), never printing misleading "+9"
+  // Excessive single-turn jump (+9) is capped to +2 (2 -> 4), never printing misleading "+9"
   const r2 = applyStateDeltas(camp, {
     local_threat_delta: 9,
   });
-  assert.equal(camp.character.localThreat, 5);
-  assert.ok(r2.pills.some((p) => p.text === 'Danger +3 (2→5)'));
+  assert.equal(camp.character.localThreat, 4);
+  assert.ok(r2.pills.some((p) => p.text === 'Danger +2 (2→4)'));
 
-  // At cap 5/5, another +2 yields 0 actual change and emits no phantom "+2" pill
+  // Push to cap 5/5, then another +2 yields 0 actual change and emits no phantom "+2" pill
+  applyStateDeltas(camp, { local_threat_delta: 1 });
+  assert.equal(camp.character.localThreat, 5);
   const r3 = applyStateDeltas(camp, {
     local_threat_delta: 2,
   });

@@ -128,7 +128,7 @@ export const GearView: React.FC<Props> = ({ campaign, godMode, onUpdateCampaign,
                   <div className="min-w-0">
                     <div className="text-sm font-semibold text-[var(--text)]">
                       {it.name}
-                      {it.qty > 1 && (
+                      {it.qty > 1 && !(Number.isFinite(it.ammo) && it.maxAmmo === it.qty) && (
                         <span className="ml-1.5 font-mono-tab text-xs text-[var(--muted)]">
                           ×{it.qty}
                         </span>
@@ -199,18 +199,20 @@ export const GearView: React.FC<Props> = ({ campaign, godMode, onUpdateCampaign,
                     <>
                       <button
                         type="button"
+                        disabled={(it.ammo ?? 0) <= 0}
                         onClick={() => adjustAmmo(it.id, -1)}
                         aria-label={`Use charge of ${it.name}`}
-                        className="min-h-[34px] px-2.5 rounded-lg bg-[var(--bg)] border border-[var(--border)] font-mono-tab text-xs font-semibold hover:border-[var(--accent)] cursor-pointer"
+                        className="min-h-[34px] px-2.5 rounded-lg bg-[var(--bg)] border border-[var(--border)] font-mono-tab text-xs font-semibold hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer"
                       >
                         Use -1
                       </button>
                       {godMode && (
                         <button
                           type="button"
+                          disabled={Number.isFinite(it.maxAmmo) && (it.ammo ?? 0) >= Number(it.maxAmmo)}
                           onClick={() => adjustAmmo(it.id, 1)}
                           aria-label={`Restore charge of ${it.name}`}
-                          className="min-h-[34px] px-2.5 rounded-lg bg-[var(--bg)] border border-[var(--border)] font-mono-tab text-xs font-semibold hover:border-[var(--accent)] cursor-pointer"
+                          className="min-h-[34px] px-2.5 rounded-lg bg-[var(--bg)] border border-[var(--border)] font-mono-tab text-xs font-semibold hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer"
                         >
                           Refill +1
                         </button>

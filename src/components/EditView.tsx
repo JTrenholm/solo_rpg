@@ -1,9 +1,80 @@
 import React, { useEffect, useState } from 'react';
 import { Lock, Plus, Save, ShieldAlert, Trash2, Unlock } from 'lucide-react';
-import { clamp, formatClock, formatMoney, uid } from '../engine/rpgEngine';
+import { clamp, ensureCampaignFields, formatClock, formatMoney, uid } from '../engine/rpgEngine';
 import type { Campaign } from '../engine/types';
 
 type EditSubtab = 'character' | 'scene' | 'world' | 'npcs' | 'json';
+
+interface BoundedNumberInputProps {
+  value: number;
+  min: number;
+  max: number;
+  fallback: number;
+  onCommit: (next: number) => void;
+  className?: string;
+  'aria-label'?: string;
+}
+
+const BoundedNumberInput: React.FC<BoundedNumberInputProps> = ({
+  value,
+  min,
+  max,
+  fallback,
+  onCommit,
+  className,
+  'aria-label': ariaLabel,
+}) => {
+  const [draft, setDraft] = useState(String(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(String(value));
+    }
+  }, [value, focused]);
+
+  const commitDraft = () => {
+    const trimmed = draft.trim();
+    const parsed = parseInt(trimmed, 10);
+    const next = Number.isFinite(parsed) ? clamp(parsed, min, max) : clamp(fallback, min, max);
+    setDraft(String(next));
+    if (next !== value) onCommit(next);
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      aria-label={ariaLabel}
+      className={className}
+      value={draft}
+      onFocus={() => setFocused(true)}
+      onChange={(e) => {
+        const raw = e.target.value;
+        // Allow clearing and typing digits (or leading minus if min < 0) without snapping mid-edit
+        if (!/^-?\d*$/.test(raw)) return;
+        setDraft(raw);
+        if (raw !== '' && raw !== '-') {
+          const parsed = parseInt(raw, 10);
+          if (Number.isFinite(parsed) && parsed >= min && parsed <= max) {
+            onCommit(parsed);
+          }
+        }
+      }}
+      onBlur={() => {
+        setFocused(false);
+        commitDraft();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commitDraft();
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
+};
 
 interface Props {
   campaign: Campaign | null;
@@ -58,7 +129,7 @@ export const EditView: React.FC<Props> = ({
       const parsed = JSON.parse(rawJson) as Campaign;
       parsed.slotId = campaign.slotId;
       parsed.undoStack = campaign.undoStack || [];
-      onReplaceCampaign(parsed);
+      onReplaceCampaign(ensureCampaignFields(parsed));
       onToast('Applied raw campaign JSON.');
     } catch (e) {
       onToast(`Invalid JSON: ${e instanceof Error ? e.message : 'parse error'}`);
@@ -300,72 +371,81 @@ export const EditView: React.FC<Props> = ({
                   />
                 </label>
                 <label className="space-y-1 text-xs text-[var(--muted)]">
-                  <span>Harm Tier (0–4)</span>
-                  <input
-                    type="number"
+                  <span>Harm Tier (0–3)</span>
+                  <BoundedNumberInput
                     min={0}
-                    max={4}
+                    max={3}
+                    fallback={0}
+                    aria-label="Harm Tier"
                     className="w-full min-h-[40px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] font-mono-tab text-sm text-[var(--text)]"
-                    value={c.harmTier}
-                    onChange={(e) =>
+                    value={clamp(c.harmTier || 0, 0, 3)}
+                    onCommit={(next) =>
                       onUpdateCampaign((d) => {
-                        d.character.harmTier = clamp(parseInt(e.target.value || '0', 10) || 0, 0, 4);
+                        d.character.harmTier = next;
                       })
                     }
                   />
                 </label>
                 <label className="space-y-1 text-xs text-[var(--muted)]">
                   <span>{h.currency1Label}</span>
-                  <input
-                    type="number"
+                  <BoundedNumberInput
+                    min={0}
+                    max={999999}
+                    fallback={0}
+                    aria-label={h.currency1Label}
                     className="w-full min-h-[40px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] font-mono-tab text-sm text-[var(--text)]"
                     value={c.currency1}
-                    onChange={(e) =>
+                    onCommit={(next) =>
                       onUpdateCampaign((d) => {
-                        d.character.currency1 = Math.max(0, parseInt(e.target.value || '0', 10) || 0);
+                        d.character.currency1 = next;
                       })
                     }
                   />
                 </label>
                 <label className="space-y-1 text-xs text-[var(--muted)]">
                   <span>{h.currency2Label}</span>
-                  <input
-                    type="number"
+                  <BoundedNumberInput
+                    min={0}
+                    max={999999}
+                    fallback={0}
+                    aria-label={h.currency2Label}
                     className="w-full min-h-[40px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] font-mono-tab text-sm text-[var(--text)]"
                     value={c.currency2}
-                    onChange={(e) =>
+                    onCommit={(next) =>
                       onUpdateCampaign((d) => {
-                        d.character.currency2 = Math.max(0, parseInt(e.target.value || '0', 10) || 0);
+                        d.character.currency2 = next;
                       })
                     }
                   />
                 </label>
                 <label className="space-y-1 text-xs text-[var(--muted)]">
                   <span>{h.localThreatLabel} (0–5)</span>
-                  <input
-                    type="number"
+                  <BoundedNumberInput
                     min={0}
                     max={5}
+                    fallback={0}
+                    aria-label={h.localThreatLabel}
                     className="w-full min-h-[40px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] font-mono-tab text-sm text-[var(--text)]"
                     value={c.localThreat}
-                    onChange={(e) =>
+                    onCommit={(next) =>
                       onUpdateCampaign((d) => {
-                        d.character.localThreat = clamp(parseInt(e.target.value || '0', 10) || 0, 0, 5);
+                        d.character.localThreat = next;
                       })
                     }
                   />
                 </label>
                 <label className="space-y-1 text-xs text-[var(--muted)]">
                   <span>{h.majorThreatLabel} (0–5)</span>
-                  <input
-                    type="number"
+                  <BoundedNumberInput
                     min={0}
                     max={5}
+                    fallback={0}
+                    aria-label={h.majorThreatLabel}
                     className="w-full min-h-[40px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] font-mono-tab text-sm text-[var(--text)]"
                     value={c.majorThreat}
-                    onChange={(e) =>
+                    onCommit={(next) =>
                       onUpdateCampaign((d) => {
-                        d.character.majorThreat = clamp(parseInt(e.target.value || '0', 10) || 0, 0, 5);
+                        d.character.majorThreat = next;
                       })
                     }
                   />
@@ -427,20 +507,18 @@ export const EditView: React.FC<Props> = ({
                         })
                       }
                     />
-                    <input
-                      type="number"
+                    <BoundedNumberInput
                       min={5}
                       max={95}
+                      fallback={25}
                       aria-label={`${sk.name} percentage`}
                       className="w-20 min-h-[40px] px-2.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] font-mono-tab text-sm text-[var(--text)]"
                       value={sk.value}
-                      onChange={(e) =>
+                      onCommit={(next) =>
                         onUpdateCampaign((d) => {
-                          d.character.skills[idx].value = clamp(
-                            parseInt(e.target.value || '25', 10) || 25,
-                            5,
-                            95
-                          );
+                          if (d.character.skills[idx]) {
+                            d.character.skills[idx].value = next;
+                          }
                         })
                       }
                     />
@@ -503,29 +581,32 @@ export const EditView: React.FC<Props> = ({
               <div className="grid grid-cols-2 gap-3">
                 <label className="space-y-1 text-xs text-[var(--muted)]">
                   <span>Day</span>
-                  <input
-                    type="number"
+                  <BoundedNumberInput
                     min={1}
+                    max={9999}
+                    fallback={1}
+                    aria-label="Campaign day"
                     className="w-full min-h-[40px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] font-mono-tab text-sm text-[var(--text)]"
                     value={campaign.clock.day}
-                    onChange={(e) =>
+                    onCommit={(next) =>
                       onUpdateCampaign((d) => {
-                        d.clock.day = Math.max(1, parseInt(e.target.value || '1', 10) || 1);
+                        d.clock.day = next;
                       })
                     }
                   />
                 </label>
                 <label className="space-y-1 text-xs text-[var(--muted)]">
                   <span>Minutes (0–1439)</span>
-                  <input
-                    type="number"
+                  <BoundedNumberInput
                     min={0}
                     max={1439}
+                    fallback={480}
+                    aria-label="Minutes of day"
                     className="w-full min-h-[40px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] font-mono-tab text-sm text-[var(--text)]"
                     value={campaign.clock.minutes}
-                    onChange={(e) =>
+                    onCommit={(next) =>
                       onUpdateCampaign((d) => {
-                        d.clock.minutes = clamp(parseInt(e.target.value || '480', 10) || 480, 0, 1439);
+                        d.clock.minutes = next;
                       })
                     }
                   />
@@ -718,12 +799,35 @@ export const EditView: React.FC<Props> = ({
                     <button
                       type="button"
                       aria-label={`Delete location ${loc.name}`}
-                      onClick={() =>
+                      disabled={campaign.locations.length <= 1}
+                      onClick={() => {
+                        if (campaign.locations.length <= 1) {
+                          onToast('Keep at least one location on the map.');
+                          return;
+                        }
+                        const removedId = loc.id;
                         onUpdateCampaign((d) => {
-                          d.locations.splice(idx, 1);
-                        })
-                      }
-                      className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--danger)] cursor-pointer"
+                          if (d.locations.length <= 1) return;
+                          d.locations = d.locations
+                            .filter((l) => l.id !== removedId)
+                            .map((l) => ({
+                              ...l,
+                              connections: (l.connections || []).filter((cid) => cid !== removedId),
+                            }));
+                          const fallbackId = d.locations[0].id;
+                          if (d.character.locationId === removedId) {
+                            d.character.locationId = fallbackId;
+                          }
+                          if (d.character.transportLocationId === removedId) {
+                            d.character.transportLocationId = fallbackId;
+                          }
+                          d.jobs = d.jobs.map((j) =>
+                            j.locationId === removedId ? { ...j, locationId: '' } : j
+                          );
+                        });
+                        onToast(`Removed location ${loc.name}.`);
+                      }}
+                      className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--danger)] disabled:opacity-35 cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>

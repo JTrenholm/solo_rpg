@@ -260,8 +260,13 @@ export function parseDiceExpr(raw: string): ParsedDiceExpr | null {
   const clean = String(raw || '').trim().toLowerCase().replace(/\s+/g, '');
   const m = clean.match(/^(\d*)d(\d+)([+-]\d+)?$/);
   if (!m) return null;
-  const count = clamp(parseInt(m[1] || '1', 10), 1, 20);
-  const sides = clamp(parseInt(m[2], 10), 2, 1000);
+  const rawCount = m[1] === '' ? 1 : parseInt(m[1], 10);
+  const rawSides = parseInt(m[2], 10);
+  if (!Number.isFinite(rawCount) || rawCount <= 0 || !Number.isFinite(rawSides) || rawSides < 2) {
+    return null;
+  }
+  const count = clamp(rawCount, 1, 20);
+  const sides = clamp(rawSides, 2, 1000);
   const mod = m[3] ? parseInt(m[3], 10) : 0;
   return {
     count,
@@ -447,9 +452,105 @@ export function buildEmptyCampaign(slotId: number): Campaign {
   };
 }
 
+export function sanitizeBootstrappedCharacter(
+  rawChar: Partial<CharacterSheet> | null | undefined,
+  fallbackChar: CharacterSheet,
+  opts: { isImport?: boolean } = {}
+): CharacterSheet {
+  const isImport = Boolean(opts.isImport);
+  const src = rawChar && typeof rawChar === 'object' ? rawChar : {};
+
+  // Parse and deduplicate skills
+  const rawSkills = Array.isArray(src.skills) ? src.skills : fallbackChar.skills || [];
+  const seenSkills = new Set<string>();
+  const skills: Array<{ name: string; value: number }> = [];
+  for (const s of rawSkills) {
+    if (!s || typeof s !== 'object') continue;
+    const name = String(s.name || '').trim().slice(0, 42);
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seenSkills.has(key)) continue;
+    seenSkills.add(key);
+    const parsedVal = toFiniteInt(s.value);
+    const value = isImport
+      ? clamp(parsedVal ?? 35, 5, 95)
+      : clamp(parsedVal ?? 35, 15, 65);
+    skills.push({ name, value });
+    if (skills.length >= 10) break;
+  }
+
+  // Prevent accidental Level-1 stat maxing when AI assigns max values to every skill
+  if (!isImport && skills.length >= 2) {
+    const basePerSkill = 25;
+    const maxBudgetAboveBase = Math.max(80, Math.round((skills.length / 6) * 100));
+    const totalAboveBase = skills.reduce((acc, sk) => acc + Math.max(0, sk.value - basePerSkill), 0);
+    if (totalAboveBase > maxBudgetAboveBase) {
+      const scale = maxBudgetAboveBase / totalAboveBase;
+      for (const sk of skills) {
+        if (sk.value > basePerSkill) {
+          sk.value = clamp(
+            basePerSkill + Math.round((sk.value - basePerSkill) * scale),
+            basePerSkill,
+            65
+          );
+        }
+      }
+    }
+  }
+
+  const rawInjuries = Array.isArray(src.injuries) ? src.injuries : [];
+  const injuries = isImport
+    ? rawInjuries
+        .filter((i) => i && typeof i === 'object' && String(i.name || '').trim())
+        .slice(0, 6)
+        .map((i) => {
+          const tier = clamp(toFiniteInt(i.tier) ?? 2, 1, 3);
+          const rawPen = toFiniteInt(i.penaltyPct);
+          const penaltyPct = rawPen !== null ? -Math.abs(clamp(rawPen, -50, -5)) : tier >= 3 ? -35 : -15;
+          return {
+            id: String(i.id || uid('inj')),
+            name: String(i.name).trim().slice(0, 48),
+            tier,
+            penaltyPct,
+            notes: String(i.notes || '').slice(0, 120),
+          };
+        })
+    : [];
+
+  const c1Raw = toFiniteInt(src.currency1);
+  const c2Raw = toFiniteInt(src.currency2);
+  const ltRaw = toFiniteInt(src.localThreat);
+  const mtRaw = toFiniteInt(src.majorThreat);
+  const harmRaw = toFiniteInt(src.harmTier);
+
+  return {
+    name: String(src.name || fallbackChar.name || 'Unnamed').trim().slice(0, 48),
+    alias: String(src.alias ?? fallbackChar.alias ?? '').trim().slice(0, 48),
+    tier: String(src.tier || fallbackChar.tier || 'Tier 1').trim().slice(0, 32),
+    background: String(src.background ?? fallbackChar.background ?? '').trim().slice(0, 240),
+    complication: String(src.complication ?? fallbackChar.complication ?? '').trim().slice(0, 240),
+    currency1: isImport
+      ? clamp(c1Raw ?? fallbackChar.currency1 ?? 25, 0, 999999)
+      : clamp(c1Raw ?? fallbackChar.currency1 ?? 25, 0, 250),
+    currency2: isImport ? clamp(c2Raw ?? 0, 0, 999999) : 0,
+    localThreat: isImport ? clamp(ltRaw ?? 0, 0, 5) : clamp(ltRaw ?? 0, 0, 1),
+    majorThreat: isImport ? clamp(mtRaw ?? 0, 0, 5) : clamp(mtRaw ?? 0, 0, 1),
+    harmTier: isImport ? clamp(harmRaw ?? 0, 0, 3) : 0,
+    injuries,
+    skills,
+    locationId: String(src.locationId || fallbackChar.locationId || '').trim(),
+    transportLocationId: String(src.transportLocationId || fallbackChar.transportLocationId || '').trim(),
+    transportName: String(src.transportName ?? fallbackChar.transportName ?? '').trim().slice(0, 48),
+  };
+}
+
 export function ensureCampaignFields(camp: Campaign): Campaign {
   if (!camp.schemaVersion || camp.schemaVersion < 2) camp.schemaVersion = 2;
   if (!camp.worldName) camp.worldName = 'Custom World';
+  if (camp.status !== 'DEAD') camp.status = 'ALIVE';
+  if (!Number.isFinite(camp.turnCount) || camp.turnCount < 0) camp.turnCount = 0;
+  if (!Number.isFinite(camp.lastCompressedTurn) || camp.lastCompressedTurn < 0) camp.lastCompressedTurn = 0;
+
   if (!camp.hudConfig) {
     camp.hudConfig = {
       currency1Label: 'Currency',
@@ -465,15 +566,91 @@ export function ensureCampaignFields(camp: Campaign): Campaign {
   if (!Array.isArray(camp.hudConfig.zones) || camp.hudConfig.zones.length < 3) {
     camp.hudConfig.zones = ['Equipped', 'Pack', 'Stash'];
   }
-  if (!camp.clock || typeof camp.clock.day !== 'number') camp.clock = { day: 1, minutes: 540 };
+  if (!camp.clock || typeof camp.clock.day !== 'number' || !Number.isFinite(camp.clock.day)) {
+    camp.clock = { day: 1, minutes: 540 };
+  } else {
+    camp.clock.day = Math.max(1, Math.round(camp.clock.day));
+    const rawMins = Number.isFinite(camp.clock.minutes) ? Math.round(camp.clock.minutes) : 540;
+    camp.clock.minutes = ((rawMins % 1440) + 1440) % 1440;
+  }
+
   if (!camp.character) {
     camp.character = buildEmptyCampaign(camp.slotId || 1).character;
   }
-  if (!Array.isArray(camp.character.skills)) camp.character.skills = [];
-  if (!Array.isArray(camp.character.injuries)) camp.character.injuries = [];
+  const ch = camp.character;
+  ch.currency1 = clamp(toFiniteInt(ch.currency1) ?? 0, 0, 999999);
+  ch.currency2 = clamp(toFiniteInt(ch.currency2) ?? 0, 0, 999999);
+  ch.localThreat = clamp(toFiniteInt(ch.localThreat) ?? 0, 0, 5);
+  ch.majorThreat = clamp(toFiniteInt(ch.majorThreat) ?? 0, 0, 5);
+  ch.harmTier = camp.status === 'DEAD' ? 4 : clamp(toFiniteInt(ch.harmTier) ?? 0, 0, 3);
+
+  if (!Array.isArray(ch.skills)) ch.skills = [];
+  ch.skills = ch.skills
+    .filter((s) => s && typeof s === 'object' && String(s.name || '').trim().length > 0)
+    .map((s) => ({
+      name: String(s.name).trim().slice(0, 48),
+      value: clamp(toFiniteInt(s.value) ?? 25, 5, 95),
+    }));
+
+  if (!Array.isArray(ch.injuries)) ch.injuries = [];
+  ch.injuries = ch.injuries
+    .filter((i) => i && typeof i === 'object' && String(i.name || '').trim().length > 0)
+    .map((i) => {
+      const tier = clamp(toFiniteInt(i.tier) ?? 2, 1, 4);
+      const rawPen = toFiniteInt(i.penaltyPct);
+      const penaltyPct = rawPen !== null ? -Math.abs(clamp(rawPen, -50, -5)) : tier >= 3 ? -35 : -15;
+      return {
+        id: String(i.id || uid('inj')),
+        name: String(i.name).trim(),
+        tier,
+        penaltyPct,
+        notes: String(i.notes || ''),
+      };
+    });
+
   if (!Array.isArray(camp.inventory)) camp.inventory = [];
+  camp.inventory = camp.inventory
+    .filter((it) => it && typeof it === 'object' && String(it.name || '').trim().length > 0)
+    .map((it) => {
+      const maxAmmo = Number.isFinite(it.maxAmmo) ? clamp(Math.round(Number(it.maxAmmo)), 0, 999) : null;
+      const ammo = Number.isFinite(it.ammo)
+        ? clamp(Math.round(Number(it.ammo)), 0, maxAmmo !== null ? maxAmmo : 999)
+        : null;
+      return {
+        ...it,
+        id: String(it.id || uid('it')),
+        name: String(it.name).trim(),
+        zoneIdx: clamp(toFiniteInt(it.zoneIdx) ?? 0, 0, 2),
+        qty: clamp(toFiniteInt(it.qty) ?? 1, 1, 99),
+        ammo,
+        maxAmmo,
+      };
+    });
+
   if (!Array.isArray(camp.locations)) camp.locations = [];
+  const validLocIds = new Set(camp.locations.map((l) => l.id).filter(Boolean));
+  camp.locations.forEach((l) => {
+    l.threat = clamp(toFiniteInt(l.threat) ?? 0, 0, 5);
+    l.x = clamp(Number.isFinite(l.x) ? l.x : 50, 8, 92);
+    l.y = clamp(Number.isFinite(l.y) ? l.y : 32, 8, 60);
+    if (!Array.isArray(l.pois)) l.pois = [];
+    l.connections = Array.isArray(l.connections)
+      ? Array.from(new Set(l.connections.filter((cid) => cid !== l.id && validLocIds.has(cid))))
+      : [];
+  });
+  if (camp.locations.length > 0) {
+    if (!validLocIds.has(ch.locationId)) {
+      ch.locationId = camp.locations[0].id;
+    }
+    if (ch.transportLocationId && !validLocIds.has(ch.transportLocationId)) {
+      ch.transportLocationId = ch.locationId;
+    }
+  }
+
   if (!Array.isArray(camp.npcs)) camp.npcs = [];
+  camp.npcs.forEach((n) => {
+    n.trust = clamp(toFiniteInt(n.trust) ?? 0, -100, 100);
+  });
   if (!Array.isArray(camp.messages)) camp.messages = [];
   if (!Array.isArray(camp.scanner)) camp.scanner = [];
   if (!Array.isArray(camp.jobs)) camp.jobs = [];
@@ -676,23 +853,31 @@ export function applyStateDeltas(
   const isDuplicateTx = (kind: 'c1' | 'c2', amount: number, reason: string) => {
     const cleanReason = String(reason || '').trim().toLowerCase();
     if (!cleanReason || amount <= 0) return false;
-    return camp.recentTransactions.some(
-      (tx) =>
-        tx.kind === kind &&
-        tx.amount === amount &&
-        tx.reason.toLowerCase() === cleanReason &&
-        camp.turnCount - tx.turn <= 3
-    );
+    const tokens = cleanReason.split(/[^a-z0-9]+/).filter((w) => w.length >= 4);
+    return camp.recentTransactions.some((tx) => {
+      if (tx.kind !== kind || tx.amount !== amount || camp.turnCount - tx.turn > 3) {
+        return false;
+      }
+      const txReason = tx.reason.toLowerCase();
+      if (txReason === cleanReason) return true;
+      if (tokens.length >= 2) {
+        const txTokens = new Set(txReason.split(/[^a-z0-9]+/).filter((w) => w.length >= 4));
+        const shared = tokens.filter((t) => txTokens.has(t)).length;
+        if (shared >= 2) return true;
+      }
+      return false;
+    });
   };
 
-  const d1 = toFiniteInt(deltas.currency1_delta);
+  const rawD1 = toFiniteInt(deltas.currency1_delta);
+  const d1 = rawD1 !== null ? clamp(rawD1, -10000, 10000) : null;
   if (d1 !== null && d1 !== 0) {
     const reason1 = String(deltas.currency1_reason || '').trim();
     if (isDuplicateTx('c1', d1, reason1)) {
       pills.push({ text: `Blocked dup ${h.currency1Label} +${d1}`, tone: '' });
     } else {
-      const before = Math.max(0, toFiniteInt(c.currency1) ?? 0);
-      const after = Math.max(0, before + d1);
+      const before = clamp(toFiniteInt(c.currency1) ?? 0, 0, 999999);
+      const after = clamp(before + d1, 0, 999999);
       const actualDelta = after - before;
       c.currency1 = after;
       if (actualDelta !== 0) {
@@ -713,14 +898,15 @@ export function applyStateDeltas(
     }
   }
 
-  const d2 = toFiniteInt(deltas.currency2_delta);
+  const rawD2 = toFiniteInt(deltas.currency2_delta);
+  const d2 = rawD2 !== null ? clamp(rawD2, -500, 500) : null;
   if (d2 !== null && d2 !== 0) {
     const reason2 = String(deltas.currency2_reason || '').trim();
     if (isDuplicateTx('c2', d2, reason2)) {
       pills.push({ text: `Blocked dup ${h.currency2Label} +${d2}`, tone: '' });
     } else {
-      const before = Math.max(0, toFiniteInt(c.currency2) ?? 0);
-      const after = Math.max(0, before + d2);
+      const before = clamp(toFiniteInt(c.currency2) ?? 0, 0, 999999);
+      const after = clamp(before + d2, 0, 999999);
       const actualDelta = after - before;
       c.currency2 = after;
       if (actualDelta !== 0) {
@@ -744,7 +930,7 @@ export function applyStateDeltas(
   const rawDt = toFiniteInt(deltas.local_threat_delta);
   if (rawDt !== null && rawDt !== 0) {
     const before = clamp(toFiniteInt(c.localThreat) ?? 0, 0, 5);
-    const cappedDt = deltas.is_dead ? clamp(rawDt, -5, 5) : clamp(rawDt, -3, 3);
+    const cappedDt = deltas.is_dead ? clamp(rawDt, -5, 5) : clamp(rawDt, -2, 2);
     const after = clamp(before + cappedDt, 0, 5);
     const actualDt = after - before;
     c.localThreat = after;
@@ -759,7 +945,7 @@ export function applyStateDeltas(
   const rawDm = toFiniteInt(deltas.major_threat_delta);
   if (rawDm !== null && rawDm !== 0) {
     const before = clamp(toFiniteInt(c.majorThreat) ?? 0, 0, 5);
-    const cappedDm = deltas.is_dead ? clamp(rawDm, -5, 5) : clamp(rawDm, -3, 3);
+    const cappedDm = deltas.is_dead ? clamp(rawDm, -5, 5) : clamp(rawDm, -2, 2);
     const after = clamp(before + cappedDm, 0, 5);
     const actualDm = after - before;
     c.majorThreat = after;
@@ -795,11 +981,12 @@ export function applyStateDeltas(
     pills.push({ text: `Rank: ${deltas.tier_label}`, tone: 'pos' });
   }
 
+  const maxNonLethalHarm = deltas.is_dead === true ? 4 : 3;
   const harmDelta = toFiniteInt(deltas.harm_tier_delta);
   const explicitHarm = toFiniteInt(deltas.harm_tier);
   if (harmDelta !== null && harmDelta !== 0) {
-    const prev = clamp(toFiniteInt(c.harmTier) ?? 0, 0, 4);
-    const nextHarm = clamp(prev + clamp(harmDelta, -3, 3), 0, 4);
+    const prev = clamp(toFiniteInt(c.harmTier) ?? 0, 0, maxNonLethalHarm);
+    const nextHarm = clamp(prev + clamp(harmDelta, -2, 2), 0, maxNonLethalHarm);
     if (nextHarm !== prev) {
       c.harmTier = nextHarm;
       pills.push({
@@ -808,8 +995,8 @@ export function applyStateDeltas(
       });
     }
   } else if (explicitHarm !== null) {
-    const prev = clamp(toFiniteInt(c.harmTier) ?? 0, 0, 4);
-    const nextHarm = clamp(explicitHarm, 0, 4);
+    const prev = clamp(toFiniteInt(c.harmTier) ?? 0, 0, maxNonLethalHarm);
+    const nextHarm = clamp(explicitHarm, 0, maxNonLethalHarm);
     if (nextHarm !== prev) {
       c.harmTier = nextHarm;
       pills.push({
@@ -823,18 +1010,23 @@ export function applyStateDeltas(
     deltas.injuries_add.forEach((inj) => {
       if (!inj?.name) return;
       if (c.injuries.some((x) => x.name.toLowerCase() === inj.name.toLowerCase())) return;
-      const tier = clamp(toFiniteInt(inj.tier) ?? 2, 1, 4);
+      const tier = clamp(toFiniteInt(inj.tier) ?? 2, 1, maxNonLethalHarm);
       const rawPen = toFiniteInt(inj.penaltyPct);
-      const penaltyPct = rawPen !== null ? -Math.abs(clamp(rawPen, -50, 50)) : tier >= 3 ? -35 : -15;
+      const penaltyPct = rawPen !== null ? -Math.abs(clamp(rawPen, -50, -5)) : tier >= 3 ? -35 : -15;
       c.injuries.push({ id: uid('inj'), name: inj.name, tier, penaltyPct, notes: inj.notes || '' });
-      if (tier > c.harmTier) c.harmTier = clamp(tier, 0, 4);
+      if (tier > c.harmTier) c.harmTier = clamp(tier, 0, maxNonLethalHarm);
       pills.push({ text: `Injury: ${inj.name} (${penaltyPct}%)`, tone: 'neg' });
     });
   }
 
   if (Array.isArray(deltas.injuries_remove)) {
     deltas.injuries_remove.forEach((name) => {
-      const idx = c.injuries.findIndex((x) => x.name.toLowerCase() === String(name).toLowerCase());
+      const targetName = String(name || '').trim().toLowerCase();
+      if (!targetName) return;
+      let idx = c.injuries.findIndex((x) => x.name.toLowerCase() === targetName);
+      if (idx < 0) {
+        idx = c.injuries.findIndex((x) => x.name.toLowerCase().includes(targetName));
+      }
       if (idx >= 0) {
         pills.push({ text: `Healed: ${c.injuries[idx].name}`, tone: 'pos' });
         c.injuries.splice(idx, 1);
@@ -843,7 +1035,7 @@ export function applyStateDeltas(
     if (!c.injuries.length && c.harmTier < 4 && explicitHarm === null && harmDelta === null) {
       c.harmTier = 0;
     } else if (c.injuries.length > 0) {
-      const maxInjTier = Math.max(...c.injuries.map((i) => clamp(i.tier || 1, 1, 4)));
+      const maxInjTier = Math.max(...c.injuries.map((i) => clamp(i.tier || 1, 1, maxNonLethalHarm)));
       if (c.harmTier < maxInjTier) c.harmTier = maxInjTier;
     }
   }
@@ -854,11 +1046,13 @@ export function applyStateDeltas(
       if (!sc?.name || delta === null || delta === 0) return;
       let sk = c.skills.find((s) => s.name.toLowerCase() === sc.name.toLowerCase());
       if (!sk) {
-        sk = { name: sc.name, value: 25 };
+        sk = { name: sc.name.trim().slice(0, 48), value: 25 };
         c.skills.push(sk);
       }
       const before = clamp(toFiniteInt(sk.value) ?? 25, 5, 95);
-      const after = clamp(before + clamp(delta, -25, 25), 5, 95);
+      // Cap single-turn skill changes to [-10, +10] so an AI confusing target total for delta can never insta-max stats
+      const safeDelta = clamp(delta, -10, 10);
+      const after = clamp(before + safeDelta, 5, 95);
       const actualDelta = after - before;
       sk.value = after;
       if (actualDelta !== 0) {
@@ -872,26 +1066,35 @@ export function applyStateDeltas(
 
   if (Array.isArray(deltas.items_add)) {
     deltas.items_add.forEach((it) => {
-      if (!it?.name) return;
+      if (!it?.name || !String(it.name).trim()) return;
+      const maxAmmo = Number.isFinite(it.maxAmmo) ? clamp(Math.round(Number(it.maxAmmo)), 0, 999) : null;
+      const ammo = Number.isFinite(it.ammo)
+        ? clamp(Math.round(Number(it.ammo)), 0, maxAmmo !== null ? maxAmmo : 999)
+        : null;
       camp.inventory.push({
         id: uid('it'),
-        name: it.name,
-        zoneIdx: clamp(Number(it.zoneIdx) || 0, 0, 2),
+        name: String(it.name).trim(),
+        zoneIdx: clamp(toFiniteInt(it.zoneIdx) ?? 0, 0, 2),
         concealed: !!it.concealed,
-        qty: Math.max(1, Number(it.qty) || 1),
-        ammo: Number.isFinite(it.ammo) ? Math.max(0, Number(it.ammo)) : null,
-        maxAmmo: Number.isFinite(it.maxAmmo) ? Math.max(0, Number(it.maxAmmo)) : null,
+        qty: clamp(toFiniteInt(it.qty) ?? 1, 1, 99),
+        ammo,
+        maxAmmo,
         condition: it.condition || 'Good',
         hot: !!it.hot,
         notes: it.notes || '',
       });
-      pills.push({ text: `+${it.name}`, tone: 'pos' });
+      pills.push({ text: `+${String(it.name).trim()}`, tone: 'pos' });
     });
   }
 
   if (Array.isArray(deltas.items_remove)) {
     deltas.items_remove.forEach((name) => {
-      const idx = camp.inventory.findIndex((x) => x.name.toLowerCase() === String(name).toLowerCase());
+      const targetName = String(name || '').trim().toLowerCase();
+      if (!targetName) return;
+      let idx = camp.inventory.findIndex((x) => x.name.toLowerCase() === targetName);
+      if (idx < 0) {
+        idx = camp.inventory.findIndex((x) => x.name.toLowerCase().includes(targetName));
+      }
       if (idx >= 0) {
         pills.push({ text: `-${camp.inventory[idx].name}`, tone: 'neg' });
         camp.inventory.splice(idx, 1);
@@ -901,16 +1104,21 @@ export function applyStateDeltas(
 
   if (Array.isArray(deltas.items_ammo_delta)) {
     deltas.items_ammo_delta.forEach((am) => {
-      const it = camp.inventory.find((x) =>
-        x.name.toLowerCase().includes(String(am.name || '').toLowerCase())
-      );
+      const needle = String(am?.name || '').trim().toLowerCase();
+      if (!needle) return;
+      const it = camp.inventory.find((x) => x.name.toLowerCase().includes(needle));
       if (it) {
-        if (Number.isFinite(it.ammo) && Number.isFinite(am.delta)) {
-          const d = Math.round(am.delta!);
-          it.ammo = clamp((it.ammo ?? 0) + d, 0, Number.isFinite(it.maxAmmo) ? Number(it.maxAmmo) : 999);
-          pills.push({ text: `${it.name} ${d > 0 ? '+' : ''}${d}`, tone: d > 0 ? 'pos' : '' });
+        const d = toFiniteInt(am.delta);
+        if (Number.isFinite(it.ammo) && d !== null && d !== 0) {
+          const prev = it.ammo ?? 0;
+          const next = clamp(prev + d, 0, Number.isFinite(it.maxAmmo) ? Number(it.maxAmmo) : 999);
+          const actual = next - prev;
+          it.ammo = next;
+          if (actual !== 0) {
+            pills.push({ text: `${it.name} ${actual > 0 ? '+' : ''}${actual}`, tone: actual > 0 ? 'pos' : '' });
+          }
         }
-        if (am.setHot === true) {
+        if (am.setHot === true && !it.hot) {
           it.hot = true;
           pills.push({ text: `${it.name} [Marked]`, tone: 'neg' });
         }
@@ -920,12 +1128,13 @@ export function applyStateDeltas(
 
   if (Array.isArray(deltas.npcs_upsert)) {
     deltas.npcs_upsert.forEach((u) => {
-      if (!u?.name) return;
-      let npc = camp.npcs.find((n) => n.name.toLowerCase() === u.name.toLowerCase());
+      if (!u?.name || !String(u.name).trim()) return;
+      const cleanName = String(u.name).trim();
+      let npc = camp.npcs.find((n) => n.name.toLowerCase() === cleanName.toLowerCase());
       if (!npc) {
         npc = {
           id: uid('npc'),
-          name: u.name,
+          name: cleanName,
           role: u.role || 'Contact',
           faction: u.faction || 'Independent',
           trust: 0,
@@ -942,16 +1151,24 @@ export function applyStateDeltas(
       if (u.location) npc.location = u.location;
       if (u.debt !== undefined && u.debt !== '') npc.debt = u.debt;
       if (u.notes) npc.notes = u.notes;
-      if (Number.isFinite(u.trust_delta) && u.trust_delta !== 0) {
-        const dt = Math.round(u.trust_delta!);
-        npc.trust = clamp((npc.trust || 0) + dt, -100, 100);
-        pills.push({
-          text: `${npc.name} ${dt > 0 ? '+' : ''}${dt} trust`,
-          tone: dt > 0 ? 'pos' : 'neg',
-        });
-      }
-      if (Number.isFinite(u.trust_set)) {
-        npc.trust = clamp(Math.round(u.trust_set!), -100, 100);
+      const rawTrustDelta = toFiniteInt(u.trust_delta);
+      const rawTrustSet = toFiniteInt(u.trust_set);
+      if (rawTrustDelta !== null && rawTrustDelta !== 0) {
+        const dt = clamp(rawTrustDelta, -35, 35);
+        const before = clamp(npc.trust || 0, -100, 100);
+        const after = clamp(before + dt, -100, 100);
+        const actual = after - before;
+        npc.trust = after;
+        if (actual !== 0) {
+          pills.push({
+            text: `${npc.name} ${actual > 0 ? '+' : ''}${actual} trust`,
+            tone: actual > 0 ? 'pos' : 'neg',
+          });
+        }
+      } else if (rawTrustSet !== null) {
+        const before = clamp(npc.trust || 0, -100, 100);
+        const step = clamp(rawTrustSet - before, -35, 35);
+        npc.trust = clamp(before + step, -100, 100);
       }
       if (u.status && npc.status !== u.status) {
         npc.status = u.status;

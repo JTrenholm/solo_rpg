@@ -233,11 +233,25 @@ export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onR
   });
 
   useEffect(() => {
+    setCamera({ cx: MAP_WORLD_W * 0.5, cy: MAP_WORLD_H * 0.5, zoom: 1 });
+    setHoveredId(null);
+    setSelectedPoi(null);
+    if (campaign?.locations.length) {
+      setSelectedId(campaign.character.locationId || campaign.locations[0].id);
+    } else {
+      setSelectedId('');
+    }
+  }, [campaign?.slotId, campaign?.worldName]);
+
+  useEffect(() => {
     if (!campaign || !campaign.locations.length) return;
     if (!selectedId || !campaign.locations.some((l) => l.id === selectedId)) {
       setSelectedId(campaign.character.locationId || campaign.locations[0].id);
     }
-  }, [campaign, selectedId]);
+    if (hoveredId && !campaign.locations.some((l) => l.id === hoveredId)) {
+      setHoveredId(null);
+    }
+  }, [campaign, selectedId, hoveredId]);
 
   const atlas = useMemo(() => {
     if (!campaign || !campaign.locations.length) return null;
