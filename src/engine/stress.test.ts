@@ -664,7 +664,7 @@ test('buildCompactStateSnapshot anchors exits, NPC debts, dead NPCs, and last na
   assert.ok(typeof snap.last_beat === 'string' && snap.last_beat.length > 20);
 });
 
-test('showActionTray defaults to true and adjusts GM system prompt when hidden', () => {
+test('showActionTray defaults to true while GM keeps generating choices for instant show/hide toggling', () => {
   const settings = defaultSettings();
   assert.equal(settings.showActionTray, true);
 
@@ -673,7 +673,6 @@ test('showActionTray defaults to true and adjusts GM system prompt when hidden',
   const promptHidden = buildStaticSystemPrompt(camp, { ...settings, showActionTray: false });
 
   assert.ok(promptShown.includes('ALWAYS GIVE 3 DISTINCT CHOICES'));
-  assert.ok(promptHidden.includes('ACTION TRAY HIDDEN'));
-  assert.ok(promptHidden.includes('"choices":[]'));
+  assert.ok(promptHidden.includes('ALWAYS GIVE 3 DISTINCT CHOICES'));
 });
 

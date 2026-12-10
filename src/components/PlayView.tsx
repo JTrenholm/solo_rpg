@@ -652,35 +652,55 @@ export const PlayView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Suggested Choices (Auto Action Tray — toggleable; cut-off recovery button always stays accessible) */}
+      {/* Recommended Actions Tray (collapsible; cut-off recovery button always stays accessible) */}
       {(showContinue || (showActionTray && choices.length > 0)) && (
         <div
           data-testid="auto-action-tray"
-          className="px-3 sm:px-4 pt-2 pb-1 bg-[var(--surface)] border-t border-[var(--border)] flex flex-wrap gap-2 shrink-0 min-w-0 w-full"
+          className="px-3 sm:px-4 pt-2 pb-1.5 bg-[var(--surface)] border-t border-[var(--border)] space-y-1.5 shrink-0 min-w-0 w-full"
         >
-          {showContinue && (
-            <button
-              type="button"
-              onClick={() =>
-                onSendTurn('Continue seamlessly from where your last sentence cut off, then give the <<<STATE>>> block.')
-              }
-              className="min-h-[38px] max-w-full px-3 py-1.5 rounded-xl text-xs font-semibold bg-[var(--accent)]/15 border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent)]/25 text-left whitespace-normal break-words cursor-pointer"
-            >
-              Continue cut-off scene
-            </button>
-          )}
-          {showActionTray &&
-            choices.map((ch, idx) => (
+          {showActionTray && choices.length > 0 && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+                <Sparkles className="w-3 h-3 text-[var(--accent)]" aria-hidden="true" />
+                <span>Recommended Actions</span>
+              </span>
               <button
-                key={idx}
                 type="button"
-                data-testid={`action-choice-${idx}`}
-                onClick={() => onSendTurn(ch)}
-                className="min-h-[38px] max-w-full px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--bg)] border border-[var(--border)] text-[var(--text)] hover:border-[var(--accent)] hover:bg-[var(--surface-alt)] text-left whitespace-normal break-words transition-colors cursor-pointer"
+                data-testid="tray-collapse-btn"
+                aria-label="Hide recommended actions"
+                onClick={onToggleActionTray}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-alt)] transition-colors cursor-pointer"
               >
-                {ch}
+                <span>Hide</span>
+                <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
-            ))}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2 min-w-0 w-full">
+            {showContinue && (
+              <button
+                type="button"
+                onClick={() =>
+                  onSendTurn('Continue seamlessly from where your last sentence cut off, then give the <<<STATE>>> block.')
+                }
+                className="min-h-[38px] max-w-full px-3 py-1.5 rounded-xl text-xs font-semibold bg-[var(--accent)]/15 border border-[var(--accent)] text-[var(--accent)] hover:bg-[var(--accent)]/25 text-left whitespace-normal break-words cursor-pointer"
+              >
+                Continue cut-off scene
+              </button>
+            )}
+            {showActionTray &&
+              choices.map((ch, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  data-testid={`action-choice-${idx}`}
+                  onClick={() => onSendTurn(ch)}
+                  className="min-h-[38px] max-w-full px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--bg)] border border-[var(--border)] text-[var(--text)] hover:border-[var(--accent)] hover:bg-[var(--surface-alt)] text-left whitespace-normal break-words transition-colors cursor-pointer"
+                >
+                  {ch}
+                </button>
+              ))}
+          </div>
         </div>
       )}
 
@@ -791,11 +811,12 @@ export const PlayView: React.FC<Props> = ({
               type="button"
               data-testid="toggle-action-tray-btn"
               aria-pressed={showActionTray}
-              title={showActionTray ? 'Hide auto-suggested action tray' : 'Show auto-suggested action tray'}
+              aria-label={showActionTray ? 'Hide recommended actions' : 'Show recommended actions'}
+              title={showActionTray ? 'Hide recommended actions tray' : 'Show recommended actions tray'}
               onClick={onToggleActionTray}
               className={`inline-flex items-center gap-1 min-h-[34px] px-2 sm:px-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 showActionTray
-                  ? 'bg-[var(--surface-alt)] border-[var(--border)] text-[var(--text)] hover:border-[var(--accent)]'
+                  ? 'bg-[var(--surface-alt)] border-[var(--accent)]/50 text-[var(--text)] hover:border-[var(--accent)]'
                   : 'bg-[var(--bg)] border-[var(--border)] text-[var(--muted)] hover:text-[var(--text)] hover:border-[var(--accent)]'
               }`}
             >
@@ -804,7 +825,12 @@ export const PlayView: React.FC<Props> = ({
               ) : (
                 <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
               )}
-              <span>Actions</span>
+              <span>{showActionTray ? 'Hide Actions' : 'Show Actions'}</span>
+              {!showActionTray && choices.length > 0 && (
+                <span className="font-mono-tab text-[10px] text-[var(--accent)]">
+                  ({choices.length})
+                </span>
+              )}
             </button>
             {isBusy && (
               <button

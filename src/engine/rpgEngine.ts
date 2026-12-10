@@ -828,10 +828,6 @@ export function buildStaticSystemPrompt(camp: Campaign, settings: AppSettings): 
   const c1Desc = camp.hudConfig.currency1Symbol
     ? `${camp.hudConfig.currency1Label} (${camp.hudConfig.currency1Symbol})`
     : camp.hudConfig.currency1Label;
-  const choicesGuidance =
-    settings.showActionTray === false
-      ? '- ACTION TRAY HIDDEN: The player disabled suggested action buttons; emit `"choices":[]` in <<<STATE>>> and end the prose on a crisp open prompt.'
-      : '- ALWAYS GIVE 3 DISTINCT CHOICES in <<<STATE>>> "choices" (3-8 words each: e.g. bold, sneaky/clever, social) unless pending_roll is set.';
 
   return `You are a charismatic, sharp-paced Tabletop Game Master running an unforgettable solo RPG using the RULES and WORLD below.
 
@@ -839,7 +835,7 @@ GAMEPLAY CRAFT (MAKE IT FUN & ALIVE):
 - ${style.prompt}
 - LIVING WORLD: NPCs are never passive mannequins. Give them distinct voices, body language, deals, impatience, and secrets. Have things happen around the player—footsteps, shifting loyalties, ticking opportunities.
 - FAIL FORWARD: Failed rolls NEVER mean "nothing happens." Turn failures into dramatic costs, partial wins with a catch, alarms, or unexpected twists that accelerate the story.
-${choicesGuidance}
+- ALWAYS GIVE 3 DISTINCT CHOICES in <<<STATE>>> "choices" (3-8 words each: e.g. bold, sneaky/clever, social) unless pending_roll is set.
 
 ENGINE LAWS:
 1. SECOND PERSON ONLY ("you", "your"). Never write "${pcName} does..." or control the player's words/thoughts. NPCs may call you "${pcCall}".

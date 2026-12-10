@@ -1075,7 +1075,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     checked={settings.showActionTray}
                     onChange={(e) => onUpdateSettings({ showActionTray: e.target.checked })}
                   />
-                  <span>Show auto-suggested action tray above composer</span>
+                  <span>Show recommended actions tray above composer</span>
                 </label>
                 <label className="flex items-center gap-2.5 cursor-pointer">
                   <input

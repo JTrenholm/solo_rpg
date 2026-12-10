@@ -1264,7 +1264,7 @@ export default function App() {
                 onToggleActionTray={() => {
                   const next = !settings.showActionTray;
                   updateSettings({ showActionTray: next });
-                  showToast(next ? 'Auto action tray shown.' : 'Auto action tray hidden.');
+                  showToast(next ? 'Recommended actions shown.' : 'Recommended actions hidden.');
                 }}
                 onCycleMood={handleCycleMood}
                 onRetryFailed={() => {
