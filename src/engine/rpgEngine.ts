@@ -18,14 +18,19 @@ import type {
   StateDeltas,
 } from './types';
 
-export const PROSE_STATE_CONTRACT = `OUTPUT FORMAT:
-1. Write engaging Markdown prose strictly in SECOND PERSON ("you", "your"). Never write the player's choices, dialogue, or internal thoughts.
-2. End with ONE compact JSON block wrapped in <<<STATE>>> and <<<END>>>. Omit unchanged fields to keep it fast:
-<<<STATE>>>
-{"choices":["Short bold/direct option","Short clever/sneaky option","Short social/cautious option"],"pending_roll":null,"state_deltas":{"time_minutes_elapsed":5,"scene":{"present_npcs":["Name"],"objective":"Short active goal","facts":["Key scene fact"]}}}
-<<<END>>>
-Optional fields inside pending_roll (ONLY when an uncertain risky action needs a d100 roll—set choices to [] when rolling):
-{"skill":"Skill Name","base_pct":45,"modifiers":[{"label":"Reason","value":-10}],"target_pct":35,"stakes":"What happens on success vs failure"}
+export const PROSE_STATE_CONTRACT = `OUTPUT FORMAT (DECISION-FIRST — LINE 1 MUST ALWAYS START WITH A DECISION TAG BEFORE ANY PROSE):
+- IF A ROLL IS REQUIRED (any combat, violence, defense, stealth, bending/magic under pressure, traps, lockpicking, climbing, contested persuasion, or real risk of failure):
+<<<ROLL>>>{"skill":"Exact Skill Name","base_pct":45,"modifiers":[{"label":"Reason","value":10}],"target_pct":55,"stakes":"Success vs failure stakes"}<<<PROSE>>>
+[Write ONLY a 2-sentence freeze right BEFORE the shot, strike, or attempt lands. NEVER narrate hit/miss, damage, or ammo spent yet.]
+<<<STATE>>>{"choices":[],"state_deltas":{"combat":{"active":true,"range":"Close","cover":"Corridor wall","environment":"Flickering hall","enemies":[{"name":"Guard 1","status":"Alert","distance":"Close"}]}}}<<<END>>>
+
+- IF NO ROLL IS REQUIRED (trivial/safe actions, OR when PLAYER_INPUT starts with [D100 ROLL RESOLVED]):
+<<<NARRATE>>>
+[Write concise SECOND PERSON ("you", "your") Markdown prose resolving ONLY the player's input or the resolved roll. Never write the player's choices, dialogue, or internal thoughts.]
+<<<STATE>>>{"choices":["Option 1","Option 2","Option 3"],"pending_roll":null,"state_deltas":{"time_minutes_elapsed":5,"scene":{"present_npcs":["Name"],"objective":"Short active goal","facts":["Key scene fact"]}}}<<<END>>>
+
+CRITICAL PRE-ROLL RULE: NEVER deduct ammo, inflict harm, or kill/wound targets during a <<<ROLL>>> turn—only apply ammo/harm/combat outcomes AFTER [D100 ROLL RESOLVED].
+
 Optional fields inside state_deltas (include ONLY what actually changed this turn—ALL *_delta fields are RELATIVE changes, NEVER target totals):
 currency1_delta, currency1_reason, currency2_delta, currency2_reason, local_threat_delta (-2 to +2), major_threat_delta (-2 to +2), location_id, harm_tier (0-4), harm_tier_delta, tier_label, is_dead (bool), cause_of_death, injuries_add:[{name,tier,penaltyPct}], injuries_remove:[name], skill_changes:[{name,delta}], items_add:[{name,zoneIdx,concealed,qty,ammo,maxAmmo,notes}], items_remove:[name], items_ammo_delta:[{name,delta,setHot}], npcs_upsert:[{name,role,faction,trust_delta,status,location,debt,notes}], messages_add:[{sender,text}], scanner_add:[{headline,detail}], jobs_upsert:[{title,client,locationId,pay,status}], locations_upsert:[{id,name,subtitle,x,y,faction,threat,biome,elevationFt,connections:[existing_id],poi_add}], combat:{active,range,cover,environment,enemies:[{name,status,distance}]}`;
 
@@ -108,21 +113,40 @@ export function extractStreamingProse(raw: string): {
   prose: string;
   inStateBlock: boolean;
   isThinking: boolean;
+  isCheckingRoll: boolean;
 } {
   const { text: clean, isThinking } = stripThinkBlocks(raw);
-  if (isThinking && !clean) return { prose: '', inStateBlock: false, isThinking: true };
+  if (isThinking && !clean) {
+    return { prose: '', inStateBlock: false, isThinking: true, isCheckingRoll: false };
+  }
 
-  const trimmed = clean.trimStart();
-  if (trimmed.startsWith('{')) {
-    const m = clean.match(/"narrative"\s*:\s*"/);
-    if (!m || m.index === undefined) return { prose: '', inStateBlock: false, isThinking: false };
+  let body = clean.trimStart();
+
+  // Decision-First streaming: hide <<<ROLL>>>...<<<PROSE>>> and <<<NARRATE>>> tags with zero flashing
+  if (/^<<<ROLL>>>/i.test(body)) {
+    const proseTag = body.match(/<<<PROSE>>>/i);
+    if (!proseTag || proseTag.index === undefined) {
+      return { prose: '', inStateBlock: false, isThinking: false, isCheckingRoll: true };
+    }
+    body = body.slice(proseTag.index + proseTag[0].length).replace(/^\r?\n+/, '');
+  } else if (/^<<<NARRATE>>>/i.test(body)) {
+    body = body.replace(/^<<<NARRATE>>>\s*/i, '');
+  } else if (body.length < 13 && body.startsWith('<')) {
+    return { prose: '', inStateBlock: false, isThinking: false, isCheckingRoll: false };
+  }
+
+  if (body.startsWith('{')) {
+    const m = body.match(/"narrative"\s*:\s*"/);
+    if (!m || m.index === undefined) {
+      return { prose: '', inStateBlock: false, isThinking: false, isCheckingRoll: false };
+    }
     let i = m.index + m[0].length;
     let out = '';
-    while (i < clean.length) {
-      const ch = clean[i];
+    while (i < body.length) {
+      const ch = body[i];
       if (ch === '\\') {
-        if (i + 1 >= clean.length) break;
-        const nxt = clean[i + 1];
+        if (i + 1 >= body.length) break;
+        const nxt = body[i + 1];
         if (nxt === 'n') out += '\n';
         else if (nxt === 'r') out += '';
         else if (nxt === 't') out += '\t';
@@ -131,23 +155,35 @@ export function extractStreamingProse(raw: string): {
         else out += nxt;
         i += 2;
       } else if (ch === '"') {
-        return { prose: out, inStateBlock: true, isThinking: false };
+        return { prose: out, inStateBlock: true, isThinking: false, isCheckingRoll: false };
       } else {
         out += ch;
         i++;
       }
     }
-    return { prose: out, inStateBlock: false, isThinking: false };
+    return { prose: out, inStateBlock: false, isThinking: false, isCheckingRoll: false };
   }
 
-  const tagIdx = clean.indexOf('<<<STATE');
-  if (tagIdx >= 0) return { prose: clean.slice(0, tagIdx).trimEnd(), inStateBlock: true, isThinking: false };
-
-  const partialTag = clean.search(/<{1,3}(?:S(?:T(?:A(?:T(?:E)?)?)?)?)?$/);
-  if (partialTag >= 0 && clean.length - partialTag <= 9) {
-    return { prose: clean.slice(0, partialTag).trimEnd(), inStateBlock: false, isThinking: false };
+  const tagIdx = body.search(/<<<STATE/i);
+  if (tagIdx >= 0) {
+    return {
+      prose: body.slice(0, tagIdx).trimEnd(),
+      inStateBlock: true,
+      isThinking: false,
+      isCheckingRoll: false,
+    };
   }
-  return { prose: clean, inStateBlock: false, isThinking: false };
+
+  const partialTag = body.search(/<{1,3}(?:S(?:T(?:A(?:T(?:E)?)?)?)?)?$/i);
+  if (partialTag >= 0 && body.length - partialTag <= 9) {
+    return {
+      prose: body.slice(0, partialTag).trimEnd(),
+      inStateBlock: false,
+      isThinking: false,
+      isCheckingRoll: false,
+    };
+  }
+  return { prose: body, inStateBlock: false, isThinking: false, isCheckingRoll: false };
 }
 
 export function safeParseJson<T = Record<string, unknown>>(raw: string): T {
@@ -217,8 +253,7 @@ export function safeParseJson<T = Record<string, unknown>>(raw: string): T {
 export function sanitizeNarrativeProse(raw: string): string {
   let out = String(raw || '')
     .replace(/<<<STATE>>>[\s\S]*$/i, '')
-    .replace(/<<<END>>>/gi, '')
-    .replace(/<<<STATE>>>/gi, '')
+    .replace(/<<<(?:ROLL|PROSE|NARRATE|STATE|END)>>>/gi, '')
     .replace(/\n*```(?:json|state)\s*[\s\S]*$/i, '')
     .replace(/\n*```[a-z0-9_-]*\s*$/i, '')
     .trim();
@@ -234,20 +269,61 @@ export function sanitizeNarrativeProse(raw: string): string {
   return out;
 }
 
+function sanitizePreRollStateDeltas(deltas: StateDeltas | null): StateDeltas | null {
+  if (!deltas || typeof deltas !== 'object') return deltas;
+  const clean: StateDeltas = { ...deltas };
+  // Never deduct ammo, inflict harm, or kill/wound targets on a pre-roll freeze turn
+  delete clean.items_ammo_delta;
+  delete clean.harm_tier;
+  if (typeof clean.harm_tier_delta === 'number' && clean.harm_tier_delta > 0) {
+    delete clean.harm_tier_delta;
+  } else if (typeof clean.harm_tier_delta === 'string') {
+    const n = toFiniteInt(clean.harm_tier_delta);
+    if (n !== null && n > 0) delete clean.harm_tier_delta;
+  }
+  delete clean.is_dead;
+  delete clean.cause_of_death;
+  delete clean.injuries_add;
+  return clean;
+}
+
 export function parseGameplayOutput(raw: string): ParsedTurnOutput {
   const { text: clean } = stripThinkBlocks(raw);
-  const text = String(clean || '').trim();
+  let text = String(clean || '').trim();
   if (!text) throw new Error('Model returned an empty response.');
 
-  if (text.startsWith('{') || text.startsWith('```json')) {
+  // Decision-First prefix: <<<ROLL>>>{...}<<<PROSE>>> or <<<NARRATE>>>
+  let frontRoll: PendingRoll | null = null;
+  const rollMatch = text.match(/^<<<ROLL>>>([\s\S]*?)<<<PROSE>>>/i);
+  if (rollMatch) {
+    try {
+      const parsedRoll = safeParseJson<PendingRoll>(rollMatch[1]);
+      if (parsedRoll && typeof parsedRoll === 'object' && parsedRoll.skill) {
+        frontRoll = parsedRoll;
+      }
+    } catch {
+      // ignore malformed front roll JSON and fall back cleanly
+    }
+    text = text.slice(rollMatch[0].length).trimStart();
+  } else {
+    text = text.replace(/^<<<NARRATE>>>\s*/i, '');
+  }
+
+  if (!frontRoll && (text.startsWith('{') || text.startsWith('```json'))) {
     try {
       const obj = safeParseJson<Partial<ParsedTurnOutput> & { deltas?: StateDeltas }>(text);
       if (typeof obj.narrative === 'string') {
+        const pendingRoll = obj.pending_roll || null;
+        const rawDeltas = obj.state_deltas || obj.deltas || null;
         return {
           narrative: sanitizeNarrativeProse(obj.narrative) || '(Scene continued.)',
-          pending_roll: obj.pending_roll || null,
-          choices: Array.isArray(obj.choices) ? obj.choices.filter(Boolean).slice(0, 3) : [],
-          state_deltas: obj.state_deltas || obj.deltas || null,
+          pending_roll: pendingRoll,
+          choices: pendingRoll
+            ? []
+            : Array.isArray(obj.choices)
+              ? obj.choices.filter(Boolean).slice(0, 3)
+              : [],
+          state_deltas: pendingRoll ? sanitizePreRollStateDeltas(rawDeltas) : rawDeltas,
         };
       }
     } catch {
@@ -264,20 +340,57 @@ export function parseGameplayOutput(raw: string): ParsedTurnOutput {
     } catch {
       // keep prose even if state block was truncated
     }
+    const pendingRoll = frontRoll || parsedState.pending_roll || null;
+    const rawDeltas = parsedState.state_deltas || parsedState.deltas || null;
     return {
       narrative: prose || sanitizeNarrativeProse(parsedState.narrative || '') || '(Scene continued.)',
-      pending_roll: parsedState.pending_roll || null,
-      choices: Array.isArray(parsedState.choices) ? parsedState.choices.filter(Boolean).slice(0, 3) : [],
-      state_deltas: parsedState.state_deltas || parsedState.deltas || null,
+      pending_roll: pendingRoll,
+      choices: pendingRoll
+        ? []
+        : Array.isArray(parsedState.choices)
+          ? parsedState.choices.filter(Boolean).slice(0, 3)
+          : [],
+      state_deltas: pendingRoll ? sanitizePreRollStateDeltas(rawDeltas) : rawDeltas,
     };
   }
 
   return {
     narrative: sanitizeNarrativeProse(text) || '(Scene continued.)',
-    pending_roll: null,
+    pending_roll: frontRoll,
     choices: [],
     state_deltas: null,
   };
+}
+
+export const RISKY_VERB_RE =
+  /\b(shoot|shot|fire|firing|snipe|stab|slash|swing|strike|punch|kick|tackle|grapple|choke|attack|ambush|throw|heave|hurl|block|parry|dodge|dive|sneak|pickpocket|lockpick|pick the lock|hack|bypass|crack|climb|leap|jump|steal|grab|wrestle|disarm|bend|reshape|conjure|bluff|lie|deceive|forge|intimidate|bribe|persuade|convince)\b/i;
+
+export const SAFE_NEGATION_RE =
+  /\b(don't|do not|never|stop|holster|lower|drop|put away|sheathe|lower my)\b/i;
+
+export function detectRiskyPlayerAction(text: string, isRoll: boolean): boolean {
+  if (isRoll) return false;
+  const trimmed = String(text || '').trim();
+  if (!trimmed || trimmed.toLowerCase().startsWith('/fix_state')) return false;
+  return RISKY_VERB_RE.test(trimmed) && !SAFE_NEGATION_RE.test(trimmed);
+}
+
+export function buildTurnRollReminder(opts: {
+  isRoll: boolean;
+  isFixState: boolean;
+  combatActive: boolean;
+  looksRisky: boolean;
+}): string {
+  if (opts.isRoll) {
+    return `[D100 ROLL ALREADY RESOLVED ABOVE. Start Line 1 with <<<NARRATE>>>, narrate the immediate hit/miss outcome and consequences in SECOND PERSON ("you"/"your"), apply ammo/harm/enemy updates in state_deltas, set pending_roll to null, and provide 3 choices. End with <<<STATE>>>...<<<END>>>.]`;
+  }
+  if (opts.isFixState) {
+    return `[/fix_state CORRECTION: Start Line 1 with <<<NARRATE>>>, briefly acknowledge the correction in 1 sentence, apply the exact corrective changes in state_deltas (currency, items, location, injuries, NPCs, combat), set pending_roll to null, and provide 3 normal next-step choices. End with <<<STATE>>>...<<<END>>>.]`;
+  }
+  if (opts.combatActive || opts.looksRisky) {
+    return `[MANDATORY ROLL LOCK: The player's action involves combat, violence, stealth, bending, or high risk. Line 1 MUST start with <<<ROLL>>>{...}<<<PROSE>>>. Write ONLY a 2-sentence tense freeze right BEFORE the shot/strike/attempt lands. Do NOT narrate hit/miss, do NOT deduct ammo, and set choices to [].]`;
+  }
+  return `[DECIDE FIRST ON LINE 1: Start Line 1 with <<<ROLL>>>{...}<<<PROSE>>> if the player's action involves real risk of failure (freezing in 2 sentences right BEFORE impact with choices: []), OR start Line 1 with <<<NARRATE>>> if safe/conversational—narrate ONLY the world/NPC reaction in second person without puppeteering the player, stop, and end with <<<STATE>>>...<<<END>>>.]`;
 }
 
 export interface ParsedDiceExpr {

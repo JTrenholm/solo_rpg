@@ -8,12 +8,16 @@ import {
   buildCompactStateSnapshot,
   buildEmptyCampaign,
   buildStaticSystemPrompt,
+  buildTurnRollReminder,
   buildWorldForgePrompt,
+  detectRiskyPlayerAction,
   ensureCampaignFields,
+  extractStreamingProse,
   formatMoney,
   normalizeOpeningScene,
   parseGameplayOutput,
   parseWorldForgeOutput,
+  PROSE_STATE_CONTRACT,
   resolveD100Roll,
   resolvePendingRollFromSheet,
   rollDiceExpr,
@@ -860,6 +864,114 @@ test('parseGameplayOutput strips stray <<<END>>>, orphaned <<<STATE>>>, and uncl
   assert.equal(jsonWrappedStray.narrative, 'The gate slams shut behind you.');
   assert.equal(sanitizeNarrativeProse('Clean text <<<STATE>>>{"broken":1'), 'Clean text');
 });
+
+test('Decision-First PROSE_STATE_CONTRACT and extractStreamingProse prevent tag flashing and surface calculating odds', () => {
+  assert.ok(PROSE_STATE_CONTRACT.includes('<<<ROLL>>>'));
+  assert.ok(PROSE_STATE_CONTRACT.includes('<<<PROSE>>>'));
+  assert.ok(PROSE_STATE_CONTRACT.includes('<<<NARRATE>>>'));
+  assert.ok(PROSE_STATE_CONTRACT.includes('NEVER deduct ammo, inflict harm'));
+
+  // Partial opening tags (< 13 chars starting with <) must never flash
+  for (const partial of ['<', '<<<', '<<<ROL', '<<<NARRA', '<<<NARRATE>>']) {
+    const res = extractStreamingProse(partial);
+    assert.equal(res.prose, '');
+    assert.equal(res.isCheckingRoll, false);
+  }
+
+  // <<<ROLL>>> before <<<PROSE>>> triggers isCheckingRoll without showing JSON
+  const midRoll = extractStreamingProse('<<<ROLL>>>{"skill":"Ranged & Reflex","base_pct":45');
+  assert.equal(midRoll.prose, '');
+  assert.equal(midRoll.isCheckingRoll, true);
+
+  // <<<ROLL>>>...<<<PROSE>>> streams only the prose after <<<PROSE>>> and stops at <<<STATE
+  const afterProse = extractStreamingProse(
+    '<<<ROLL>>>{"skill":"Ranged & Reflex","base_pct":45}<<<PROSE>>>\nYou raise the bow as the guard turns.<<<STATE>>>{"choices":[]}'
+  );
+  assert.equal(afterProse.prose, 'You raise the bow as the guard turns.');
+  assert.equal(afterProse.inStateBlock, true);
+  assert.equal(afterProse.isCheckingRoll, false);
+
+  // <<<NARRATE>>> strips the leading decision tag cleanly
+  const narrate = extractStreamingProse('<<<NARRATE>>>\n\nMarta slides the mug across the oak bar.');
+  assert.equal(narrate.prose, 'Marta slides the mug across the oak bar.');
+  assert.equal(narrate.isCheckingRoll, false);
+});
+
+test('parseGameplayOutput handles front-loaded <<<ROLL>>>, forces empty choices, and strips pre-roll ammo/harm deltas', () => {
+  const rawRollTurn = `<<<ROLL>>>{"skill":"Ranged & Reflex","base_pct":99,"modifiers":[{"label":"Dim hall","value":-10}],"target_pct":89,"stakes":"Drop the sentry before he yells"}<<<PROSE>>>
+You snap the rifle up as the corridor guard pivots toward your bootsteps. Your finger tightens on the trigger right as his hand reaches for his alarm horn.
+<<<STATE>>>{"choices":["Should be stripped","Option 2","Option 3"],"state_deltas":{"items_ammo_delta":[{"name":"Rifle","delta":-1}],"harm_tier":2,"harm_tier_delta":1,"is_dead":true,"combat":{"active":true,"range":"Close","cover":"Corridor wall","environment":"Flickering hall","enemies":[{"name":"Guard 1","status":"Alert","distance":"Close"}]}}}<<<END>>>`;
+
+  const parsed = parseGameplayOutput(rawRollTurn);
+  assert.ok(parsed.pending_roll);
+  assert.equal(parsed.pending_roll.skill, 'Ranged & Reflex');
+  assert.deepEqual(parsed.choices, []);
+  assert.ok(!parsed.narrative.includes('<<<'));
+  assert.ok(parsed.narrative.startsWith('You snap the rifle up'));
+  // Pre-roll ammo & harm deltas are suppressed while combat state is preserved!
+  assert.equal(parsed.state_deltas?.items_ammo_delta, undefined);
+  assert.equal(parsed.state_deltas?.harm_tier, undefined);
+  assert.equal(parsed.state_deltas?.harm_tier_delta, undefined);
+  assert.equal(parsed.state_deltas?.is_dead, undefined);
+  assert.equal(parsed.state_deltas?.combat?.active, true);
+
+  // Verify honest sheet lookup + injury math still works with front-loaded pending_roll
+  const camp = createStarterCampaign(1);
+  camp.character.injuries = [{ id: 'inj1', name: 'Bruised Shoulder', tier: 2, penaltyPct: -15, notes: '' }];
+  const verified = resolvePendingRollFromSheet(parsed.pending_roll, camp.character);
+  assert.equal(verified.skill, 'Ranged & Reflex');
+  assert.equal(verified.base_pct, 45);
+  assert.equal(verified.target_pct, 20); // 45 - 10 - 15 = 20
+
+  // Backward compatibility: <<<NARRATE>>> + <<<STATE>>> works cleanly
+  const narrateTurn = `<<<NARRATE>>>\nThe merchant laughs and sets the ledger down.\n<<<STATE>>>{"choices":["Ask price","Leave shop","Inspect lockbox"],"pending_roll":null,"state_deltas":{"time_minutes_elapsed":5}}<<<END>>>`;
+  const parsedNarrate = parseGameplayOutput(narrateTurn);
+  assert.equal(parsedNarrate.pending_roll, null);
+  assert.equal(parsedNarrate.choices.length, 3);
+  assert.equal(parsedNarrate.narrative, 'The merchant laughs and sets the ledger down.');
+});
+
+test('client-side risky-action detector flags risky verbs, respects safe negations, and drives buildTurnRollReminder', () => {
+  assert.equal(detectRiskyPlayerAction('I shoot the guard before he sounds the horn', false), true);
+  assert.equal(detectRiskyPlayerAction('I try to pick the lock on the iron chest', false), true);
+  assert.equal(detectRiskyPlayerAction('I bend the water from the trough toward his feet', false), true);
+  assert.equal(detectRiskyPlayerAction('I try to bluff my way past the checkpoint', false), true);
+
+  // Safe negations & non-risky actions must NOT force a roll
+  assert.equal(detectRiskyPlayerAction("I don't shoot, I holster my pistol and raise my hands", false), false);
+  assert.equal(detectRiskyPlayerAction('I lower my sword and step back', false), false);
+  assert.equal(detectRiskyPlayerAction('I ask Marta about the missing crates', false), false);
+  assert.equal(detectRiskyPlayerAction('I shoot the guard', true), false); // already resolved roll
+  assert.equal(detectRiskyPlayerAction('/fix_state refund 1 arrow from my failed attack', false), false);
+
+  const riskyPrompt = buildTurnRollReminder({
+    isRoll: false,
+    isFixState: false,
+    combatActive: false,
+    looksRisky: true,
+  });
+  assert.ok(riskyPrompt.includes('MANDATORY ROLL LOCK'));
+  assert.ok(riskyPrompt.includes('<<<ROLL>>>{...}<<<PROSE>>>'));
+
+  const resolvedPrompt = buildTurnRollReminder({
+    isRoll: true,
+    isFixState: false,
+    combatActive: true,
+    looksRisky: false,
+  });
+  assert.ok(resolvedPrompt.includes('<<<NARRATE>>>'));
+  assert.ok(resolvedPrompt.includes('D100 ROLL ALREADY RESOLVED ABOVE'));
+
+  const safePrompt = buildTurnRollReminder({
+    isRoll: false,
+    isFixState: false,
+    combatActive: false,
+    looksRisky: false,
+  });
+  assert.ok(safePrompt.includes('<<<ROLL>>>{...}<<<PROSE>>>'));
+  assert.ok(safePrompt.includes('<<<NARRATE>>>'));
+});
+
 
 
 

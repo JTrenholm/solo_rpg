@@ -49,9 +49,11 @@ import {
   buildEmptyCampaign,
   buildSlashCommandResponse,
   buildStaticSystemPrompt,
+  buildTurnRollReminder,
   buildWorldForgePrompt,
   clamp,
   detectActiveWorldTitle,
+  detectRiskyPlayerAction,
   ensureCampaignFields,
   extractExtraWorldSnippet,
   extractStreamingProse,
@@ -512,13 +514,13 @@ export default function App() {
         const liveJson = JSON.stringify(buildCompactStateSnapshot(working, compact));
 
         const isFixState = !isRoll && trimmed.toLowerCase().startsWith('/fix_state');
-        const rollReminder = isRoll
-          ? `[D100 ROLL ALREADY RESOLVED ABOVE. Narrate the immediate hit/miss outcome and consequences in SECOND PERSON ("you"/"your"), update combat/harm/items in state_deltas, set pending_roll to null, and provide 3 choices.]`
-          : isFixState
-            ? `[/fix_state CORRECTION: Briefly acknowledge the correction in 1 sentence, apply the exact corrective changes in state_deltas (currency, items, location, injuries, NPCs, combat), set pending_roll to null, and provide 3 normal next-step choices. End with <<<STATE>>>...<<<END>>>.]`
-            : working.combat?.active
-              ? `[COMBAT ACTIVE — MANDATORY ROLL CHECK: If the player attacks, throws, blocks, dodges, grapples, casts, or maneuvers under fire, DO NOT narrate whether it succeeds, hits, blocks, or kills. Write ONLY a 2-3 sentence tense setup freezing right BEFORE impact, emit pending_roll in <<<STATE>>>, and set choices to []. One check at a time.]`
-              : `[DECIDE BEFORE WRITING SENTENCE 1: Does the player's action involve combat, attack, defense, stealth, traps, climbing, or real risk of failure? If YES: freeze right BEFORE the outcome (never narrate success/failure/kills yet), set combat.active true if fighting starts, emit pending_roll, and set choices to []. If NO (trivial talk/looking/walking): narrate ONLY the world/NPC reaction in second person without puppeteering the player, stop, and end with <<<STATE>>>...<<<END>>>.]`;
+        const looksRisky = detectRiskyPlayerAction(trimmed, isRoll);
+        const rollReminder = buildTurnRollReminder({
+          isRoll,
+          isFixState,
+          combatActive: Boolean(working.combat?.active),
+          looksRisky,
+        });
 
         const finalUserMsg = `LIVE_STATE:${liveJson}${chronTxt}${loreTxt}${extraTxt}\n\nPLAYER_INPUT:\n${trimmed}\n\n${rollReminder}`;
         const messages = [...history, { role: 'user' as const, text: finalUserMsg }];
@@ -534,9 +536,13 @@ export default function App() {
           stream: settings.streamEnabled,
           signal: ctrl.signal,
           onStreamText: (buf) => {
-            const { prose, inStateBlock, isThinking } = extractStreamingProse(buf);
+            const { prose, inStateBlock, isThinking, isCheckingRoll } = extractStreamingProse(buf);
             if (isThinking && !prose) {
               setStreamingStatus('thinking...');
+              return;
+            }
+            if (isCheckingRoll && !prose) {
+              setStreamingStatus('calculating odds...');
               return;
             }
             if (prose) {
