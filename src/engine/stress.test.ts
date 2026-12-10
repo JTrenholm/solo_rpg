@@ -4,16 +4,22 @@ import { createStarterCampaign, DEFAULT_RULES_MD, DEFAULT_WORLD_MD, defaultSetti
 import { normalizeLocationGraph, placeNewLocationCoords } from './mapGraph';
 import {
   applyStateDeltas,
+  BOOTSTRAP_JSON_CONTRACT,
   buildCompactStateSnapshot,
   buildEmptyCampaign,
   buildStaticSystemPrompt,
+  buildWorldForgePrompt,
   ensureCampaignFields,
   formatMoney,
+  normalizeOpeningScene,
   parseGameplayOutput,
+  parseWorldForgeOutput,
   resolveD100Roll,
   resolvePendingRollFromSheet,
   rollDiceExpr,
   sanitizeBootstrappedCharacter,
+  sanitizeNarrativeProse,
+  WORLD_FORGE_TONES,
 } from './rpgEngine';
 import { buildTopoAtlas, computeShortestHops } from './topoMap';
 import type { Campaign, LocationNode } from './types';
@@ -687,11 +693,173 @@ test('GM_STYLES and buildStaticSystemPrompt enforce strict player agency and zer
   const sysPrompt = buildStaticSystemPrompt(camp, defaultSettings());
   assert.ok(sysPrompt.includes('STRICT PLAYER AGENCY & PACING (NEVER VIOLATE):'));
   assert.ok(sysPrompt.includes('ZERO PUPPETEERING:'));
-  assert.ok(sysPrompt.includes('RESOLVE ONLY THE STATED INPUT, THEN STOP:'));
+  assert.ok(sysPrompt.includes('REACT ONLY TO THE STATED INPUT, THEN STOP:'));
   assert.ok(sysPrompt.includes('NO AUTO-TRAVEL OR TIME SKIPS:'));
   assert.ok(sysPrompt.includes('NO TACTICAL DECISIONS FOR THE PLAYER:'));
   assert.ok(sysPrompt.includes('FILL SPACE WITH THE WORLD, NOT THE PLAYER:'));
   assert.ok(sysPrompt.includes('EXAMPLE OF WHAT NOT TO DO:'));
   assert.ok(sysPrompt.includes('EXAMPLE OF CORRECT RESPONSE:'));
+  assert.ok(sysPrompt.includes('3. MANDATORY ROLL LOCK (FREEZE BEFORE IMPACT):'));
+  assert.ok(sysPrompt.includes('FREEZE BEFORE OUTCOME:'));
+  assert.ok(sysPrompt.includes('ONE CHECK AT A TIME:'));
+  assert.ok(sysPrompt.includes('COMBAT STATE:'));
+  assert.ok(sysPrompt.includes('[D100 ROLL RESOLVED]'));
 });
+
+test('per-slot rulesMd and worldMd stay isolated across slots and backfill cleanly', () => {
+  const settings = defaultSettings();
+  const slot1 = buildEmptyCampaign(1, { rulesMd: settings.rulesMd, worldMd: settings.worldMd });
+  assert.equal(slot1.rulesMd, DEFAULT_RULES_MD);
+  assert.equal(slot1.worldMd, DEFAULT_WORLD_MD);
+
+  // Legacy campaign missing rulesMd/worldMd backfills from fallback settings
+  const legacyNoFiles = { ...buildEmptyCampaign(2), rulesMd: '', worldMd: '' };
+  ensureCampaignFields(legacyNoFiles, {
+    rulesMd: '# GASLAMP RULES\nCustom Crowns rules.',
+    worldMd: '# WORLD GUIDE: IRONSMOKE 1924\nFoggy gaslamp canals.',
+  });
+  assert.ok(legacyNoFiles.rulesMd.includes('GASLAMP RULES'));
+  assert.ok(legacyNoFiles.worldMd.includes('IRONSMOKE 1924'));
+
+  // System prompt reads each slot's own rules/world instead of clobbering with global settings
+  const slot3 = buildEmptyCampaign(3, {
+    rulesMd: '# SALVAGE STATION RULES\nCurrency 1: Credits (cr) | Currency 2: Oxygen (O2)',
+    worldMd: '# WORLD GUIDE: HULK-9 SALVAGE RING\nDerelict orbital scrapyard.',
+  });
+  const prompt2 = buildStaticSystemPrompt(legacyNoFiles, settings);
+  const prompt3 = buildStaticSystemPrompt(slot3, settings);
+  assert.ok(prompt2.includes('IRONSMOKE 1924'));
+  assert.ok(!prompt2.includes('HULK-9 SALVAGE RING'));
+  assert.ok(prompt3.includes('HULK-9 SALVAGE RING'));
+  assert.ok(prompt3.includes('SALVAGE STATION RULES'));
+  assert.ok(!prompt3.includes('BRINDLEFORD'));
+});
+
+test('AI World & Rules Forge prompt builder and JSON parser validate structure cleanly', () => {
+  assert.deepEqual([...WORLD_FORGE_TONES], [
+    'Gritty & Grounded',
+    'Heroic & Pulpy',
+    'Dark & Tactical',
+    'Weird & Mysterious',
+  ]);
+
+  const { systemInstruction, userPrompt } = buildWorldForgePrompt(
+    'Gritty 1920s gaslamp crime city with Crowns & Heat',
+    'Gritty & Grounded'
+  );
+  assert.ok(systemInstruction.includes('{"rulesMd": "...", "worldMd": "..."}'));
+  assert.ok(systemInstruction.includes('## 1. App HUD & Storage Configuration'));
+  assert.ok(systemInstruction.includes('## 2. Transparent d100 Skill Checks'));
+  assert.ok(systemInstruction.includes('## 3. Character Creation'));
+  assert.ok(systemInstruction.includes('## 4. Tactical Combat & 4-Tier Harm'));
+  assert.ok(systemInstruction.includes('## 5. GM Directives'));
+  assert.ok(systemInstruction.includes('[id: <snake_case_id>]'));
+  assert.ok(systemInstruction.includes('Connects:'));
+  assert.ok(systemInstruction.includes('## Notable NPCs'));
+  assert.ok(systemInstruction.includes('## Day 1 Starting Hooks'));
+  assert.ok(userPrompt.includes('Gritty 1920s gaslamp crime city'));
+  assert.ok(userPrompt.includes('Gritty & Grounded'));
+
+  const sampleRules = `# GASLAMP SYNDICATE RULES\n## 1. App HUD & Storage Configuration\n- Currency 1: Crowns (Cr) — bribes and blades.\n- Currency 2: Renown (RN) — syndicate standing.\n- Local Threat (0-5): Heat — patrol vigilance.\n- Major Threat (0-5): Crackdown — marshal sweep.\n- Comms Tab: Wire — telegrams & tips.\n- 3 Storage Zones: Coat | Satchel | Safehouse.`;
+  const sampleWorld = `# WORLD GUIDE: BLACKWELL CANAL 1924\nGaslamp fog coils over brick wharves and syndicate counting houses.\nPalette: Amber gaslamp glow, wet slate, tarnished brass.\n## Six Locations\n1. Soot Wharf [id: soot_wharf] (Safe Hub, Threat 0/5, Dockers): Lantern Pub, Pawn Cage. Connects: canal_locks, brass_ward.\n2. Canal Locks [id: canal_locks] (Transit, Threat 1/5, Bargemen): Lockhouse, Smuggler Pier. Connects: soot_wharf, brass_ward.`;
+
+  const parsed = parseWorldForgeOutput(
+    `\`\`\`json\n${JSON.stringify({ rulesMd: sampleRules, worldMd: sampleWorld })}\n\`\`\``
+  );
+  assert.equal(parsed.worldTitle, 'BLACKWELL CANAL 1924');
+  assert.ok(parsed.rulesMd.includes('Crowns (Cr)'));
+  assert.ok(parsed.worldMd.includes('[id: soot_wharf]'));
+
+  // Parsed output feeds cleanly into parseWorldGuideLocations for map/currency adaptation
+  const guide = parseWorldGuideLocations(parsed.worldMd, parsed.rulesMd);
+  assert.equal(guide.hudConfig.currency1Symbol, 'Cr');
+  assert.ok(guide.locations.length >= 2);
+
+  assert.throws(() => parseWorldForgeOutput('{"rulesMd":"too short","worldMd":""}'));
+});
+
+test('resolvePendingRollFromSheet enforces exact/partial skill lookup and appends ALL active injuries cleanly', () => {
+  const camp = createStarterCampaign(1);
+  camp.character.injuries = [
+    { id: 'i1', name: 'Cracked Ribs', tier: 2, penaltyPct: -15, notes: '' },
+    { id: 'i2', name: 'Sprained Wrist', tier: 1, penaltyPct: -10, notes: '' },
+  ];
+
+  // AI hallucinates base_pct 85 for partial skill name "stealth" and omits both injuries
+  const resolved = resolvePendingRollFromSheet(
+    {
+      skill: 'stealth',
+      base_pct: 85,
+      modifiers: [{ label: 'Torchlight Glare', value: -5 }],
+      target_pct: 80,
+      stakes: 'Slip past the sentry',
+    },
+    camp.character
+  );
+  assert.equal(resolved.skill, 'Stealth & Traps');
+  assert.equal(resolved.base_pct, 55);
+  assert.equal(resolved.modifiers.length, 3);
+  assert.ok(resolved.modifiers.some((m) => m.label === 'Cracked Ribs' && m.value === -15));
+  assert.ok(resolved.modifiers.some((m) => m.label === 'Sprained Wrist' && m.value === -10));
+  // 55 - 5 - 15 - 10 = 25
+  assert.equal(resolved.target_pct, 25);
+});
+
+test('buildStaticSystemPrompt includes /fix_state and combat/progression bookkeeping rules', () => {
+  const camp = createStarterCampaign(1);
+  const sys = buildStaticSystemPrompt(camp, defaultSettings());
+  assert.ok(sys.includes('/fix_state'));
+  assert.ok(sys.includes('COMBAT & PROGRESSION BOOKKEEPING'));
+  assert.ok(sys.includes('Fresh, Wounded, Staggered, Down'));
+  assert.ok(sys.includes('combat.active: false'));
+});
+
+test('BOOTSTRAP_JSON_CONTRACT includes openingScene and normalizeOpeningScene populates Turn-0 sceneState', () => {
+  assert.ok(BOOTSTRAP_JSON_CONTRACT.includes('"openingScene":{"present_npcs":[""],"objective":"","facts":[""]}'));
+
+  const camp = createStarterCampaign(1);
+  const fromAi = normalizeOpeningScene(
+    {
+      present_npcs: ['Marta Greaves', 'Bruised Scout'],
+      objective: 'Negotiate for the side-tunnel map',
+      facts: ['Rain lashes the tavern shutters', 'The scout clutches a charcoal map tube'],
+    },
+    camp
+  );
+  assert.deepEqual(fromAi.presentNpcs, ['Marta Greaves', 'Bruised Scout']);
+  assert.equal(fromAi.objective, 'Negotiate for the side-tunnel map');
+  assert.equal(fromAi.facts.length, 2);
+
+  // Graceful fallback if AI omits openingScene
+  const fallback = normalizeOpeningScene(null, camp);
+  assert.ok(fallback.objective.length > 0);
+  assert.ok(fallback.facts.length > 0);
+});
+
+test('parseGameplayOutput strips stray <<<END>>>, orphaned <<<STATE>>>, and unclosed code fences', () => {
+  const strayEnd = parseGameplayOutput(
+    'You duck behind the barrel as arrows thud into the oak. <<<END>>>\n```json'
+  );
+  assert.equal(strayEnd.narrative, 'You duck behind the barrel as arrows thud into the oak.');
+  assert.ok(!strayEnd.narrative.includes('<<<'));
+  assert.ok(!strayEnd.narrative.includes('```'));
+
+  const orphanedState = parseGameplayOutput(
+    'Steel rings against stone in the narrow corridor.\n```json\n<<<STATE>>>{"choices":["Strike","Retreat","Parley"],"pending_roll":null}<<<END>>>'
+  );
+  assert.equal(orphanedState.narrative, 'Steel rings against stone in the narrow corridor.');
+  assert.equal(orphanedState.choices.length, 3);
+
+  const jsonWrappedStray = parseGameplayOutput(
+    JSON.stringify({
+      narrative: 'The gate slams shut behind you. <<<END>>>\n```',
+      choices: ['Inspect lock', 'Listen at door', 'Light torch'],
+      pending_roll: null,
+    })
+  );
+  assert.equal(jsonWrappedStray.narrative, 'The gate slams shut behind you.');
+  assert.equal(sanitizeNarrativeProse('Clean text <<<STATE>>>{"broken":1'), 'Clean text');
+});
+
+
 

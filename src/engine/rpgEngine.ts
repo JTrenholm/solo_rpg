@@ -1,4 +1,4 @@
-import { GM_STYLES } from './defaults';
+import { DEFAULT_RULES_MD, DEFAULT_WORLD_MD, GM_STYLES } from './defaults';
 import {
   normalizeLocationGraph,
   normalizeLocationSlug,
@@ -30,7 +30,7 @@ Optional fields inside state_deltas (include ONLY what actually changed this tur
 currency1_delta, currency1_reason, currency2_delta, currency2_reason, local_threat_delta (-2 to +2), major_threat_delta (-2 to +2), location_id, harm_tier (0-4), harm_tier_delta, tier_label, is_dead (bool), cause_of_death, injuries_add:[{name,tier,penaltyPct}], injuries_remove:[name], skill_changes:[{name,delta}], items_add:[{name,zoneIdx,concealed,qty,ammo,maxAmmo,notes}], items_remove:[name], items_ammo_delta:[{name,delta,setHot}], npcs_upsert:[{name,role,faction,trust_delta,status,location,debt,notes}], messages_add:[{sender,text}], scanner_add:[{headline,detail}], jobs_upsert:[{title,client,locationId,pay,status}], locations_upsert:[{id,name,subtitle,x,y,faction,threat,biome,elevationFt,connections:[existing_id],poi_add}], combat:{active,range,cover,environment,enemies:[{name,status,distance}]}`;
 
 export const BOOTSTRAP_JSON_CONTRACT = `Return ONLY valid JSON matching the exact setting, currency, tone, and locations described in the RULES and WORLD files (never force fantasy terms into sci-fi/noir/modern/custom worlds):
-{"worldName":"","manifest":{"worldName":"","theme":{"bg":"#0c0e13","surface":"#141821","text":"#e8ecf2","accent":"#d97706","danger":"#ef4444","fontStyle":"sans"},"hudConfig":{"currency1Label":"Currency","currency1Symbol":"$","currency2Label":"Progress","currency2Symbol":"","localThreatLabel":"Threat","majorThreatLabel":"Crisis","commsLabel":"Journal","zones":["Equipped","Pack","Stash"]},"map":[{"id":"loc_1","name":"","x":25,"y":36,"connections":["loc_2"],"status":"Safe Hub","description":"","faction":"","threat":0,"pois":[""]}]},"sessionTheme":{"name":"","bg":"#0c0e13","surface":"#141821","surfaceAlt":"#1b212e","surfaceElev":"#222938","text":"#e8ecf2","muted":"#8b95a7","accent":"#d97706","accent2":"#38bdf8","danger":"#ef4444","success":"#22c55e","border":"#2a3242","fontStyle":"sans"},"hudConfig":{"currency1Label":"Currency","currency1Symbol":"$","currency2Label":"Progress","currency2Symbol":"","localThreatLabel":"Threat","majorThreatLabel":"Crisis","commsLabel":"Journal","zones":["Equipped","Pack","Stash"]},"character":{"name":"","alias":"","tier":"Tier 1","background":"","complication":"","currency1":25,"currency2":0,"localThreat":0,"majorThreat":0,"harmTier":0,"locationId":"loc_1","transportName":"","transportLocationId":"loc_1","skills":[{"name":"","value":40}],"injuries":[]},"inventory":[{"name":"","zoneIdx":0,"concealed":false,"qty":1,"ammo":null,"maxAmmo":null,"condition":"Good","hot":false,"notes":""}],"locations":[{"id":"loc_1","name":"","subtitle":"","x":25,"y":36,"faction":"","threat":1,"surveillance":"","connections":["loc_2"],"pois":[""]}],"npcs":[{"name":"","role":"","faction":"","trust":10,"status":"ALIVE","location":"","debt":"","notes":""}],"messages":[{"sender":"","text":""}],"scanner":[{"headline":"","detail":""}],"jobs":[{"title":"","client":"","locationId":"","pay":"","status":"ACTIVE","notes":""}],"openingChoices":["Bold first move","Clever/sneaky move","Social/gather info move"],"openingNarrative":"A punchy, immersive 2-3 paragraph opening scene strictly in SECOND PERSON (you/your) dropping the player right into an active moment with an NPC or immediate hook."}`;
+{"worldName":"","manifest":{"worldName":"","theme":{"bg":"#0c0e13","surface":"#141821","text":"#e8ecf2","accent":"#d97706","danger":"#ef4444","fontStyle":"sans"},"hudConfig":{"currency1Label":"Currency","currency1Symbol":"$","currency2Label":"Progress","currency2Symbol":"","localThreatLabel":"Threat","majorThreatLabel":"Crisis","commsLabel":"Journal","zones":["Equipped","Pack","Stash"]},"map":[{"id":"loc_1","name":"","x":25,"y":36,"connections":["loc_2"],"status":"Safe Hub","description":"","faction":"","threat":0,"pois":[""]}]},"sessionTheme":{"name":"","bg":"#0c0e13","surface":"#141821","surfaceAlt":"#1b212e","surfaceElev":"#222938","text":"#e8ecf2","muted":"#8b95a7","accent":"#d97706","accent2":"#38bdf8","danger":"#ef4444","success":"#22c55e","border":"#2a3242","fontStyle":"sans"},"hudConfig":{"currency1Label":"Currency","currency1Symbol":"$","currency2Label":"Progress","currency2Symbol":"","localThreatLabel":"Threat","majorThreatLabel":"Crisis","commsLabel":"Journal","zones":["Equipped","Pack","Stash"]},"character":{"name":"","alias":"","tier":"Tier 1","background":"","complication":"","currency1":25,"currency2":0,"localThreat":0,"majorThreat":0,"harmTier":0,"locationId":"loc_1","transportName":"","transportLocationId":"loc_1","skills":[{"name":"","value":40}],"injuries":[]},"inventory":[{"name":"","zoneIdx":0,"concealed":false,"qty":1,"ammo":null,"maxAmmo":null,"condition":"Good","hot":false,"notes":""}],"locations":[{"id":"loc_1","name":"","subtitle":"","x":25,"y":36,"faction":"","threat":1,"surveillance":"","connections":["loc_2"],"pois":[""]}],"npcs":[{"name":"","role":"","faction":"","trust":10,"status":"ALIVE","location":"","debt":"","notes":""}],"messages":[{"sender":"","text":""}],"scanner":[{"headline":"","detail":""}],"jobs":[{"title":"","client":"","locationId":"","pay":"","status":"ACTIVE","notes":""}],"openingScene":{"present_npcs":[""],"objective":"","facts":[""]},"openingChoices":["Bold first move","Clever/sneaky move","Social/gather info move"],"openingNarrative":"A punchy, immersive 2-3 paragraph opening scene strictly in SECOND PERSON (you/your) dropping the player right into an active moment with an NPC or immediate hook."}`;
 
 export function toFiniteInt(v: unknown): number | null {
   if (typeof v === 'number') {
@@ -214,6 +214,26 @@ export function safeParseJson<T = Record<string, unknown>>(raw: string): T {
   throw new Error('Could not parse JSON block.');
 }
 
+export function sanitizeNarrativeProse(raw: string): string {
+  let out = String(raw || '')
+    .replace(/<<<STATE>>>[\s\S]*$/i, '')
+    .replace(/<<<END>>>/gi, '')
+    .replace(/<<<STATE>>>/gi, '')
+    .replace(/\n*```(?:json|state)\s*[\s\S]*$/i, '')
+    .replace(/\n*```[a-z0-9_-]*\s*$/i, '')
+    .trim();
+
+  // If an unclosed code fence remains near the end, strip the trailing unclosed fence marker
+  const fenceMatches = out.match(/```/g);
+  if (fenceMatches && fenceMatches.length % 2 === 1) {
+    const lastFence = out.lastIndexOf('```');
+    if (lastFence >= 0) {
+      out = out.slice(0, lastFence).trim();
+    }
+  }
+  return out;
+}
+
 export function parseGameplayOutput(raw: string): ParsedTurnOutput {
   const { text: clean } = stripThinkBlocks(raw);
   const text = String(clean || '').trim();
@@ -224,7 +244,7 @@ export function parseGameplayOutput(raw: string): ParsedTurnOutput {
       const obj = safeParseJson<Partial<ParsedTurnOutput> & { deltas?: StateDeltas }>(text);
       if (typeof obj.narrative === 'string') {
         return {
-          narrative: obj.narrative,
+          narrative: sanitizeNarrativeProse(obj.narrative) || '(Scene continued.)',
           pending_roll: obj.pending_roll || null,
           choices: Array.isArray(obj.choices) ? obj.choices.filter(Boolean).slice(0, 3) : [],
           state_deltas: obj.state_deltas || obj.deltas || null,
@@ -237,7 +257,7 @@ export function parseGameplayOutput(raw: string): ParsedTurnOutput {
 
   const tagMatch = text.match(/<<<STATE>>>([\s\S]*?)(?:<<<END>>>|$)/i);
   if (tagMatch && tagMatch.index !== undefined) {
-    const prose = text.slice(0, tagMatch.index).trim();
+    const prose = sanitizeNarrativeProse(text.slice(0, tagMatch.index));
     let parsedState: Partial<ParsedTurnOutput> & { deltas?: StateDeltas } = {};
     try {
       parsedState = safeParseJson(tagMatch[1]);
@@ -245,14 +265,19 @@ export function parseGameplayOutput(raw: string): ParsedTurnOutput {
       // keep prose even if state block was truncated
     }
     return {
-      narrative: prose || parsedState.narrative || '(Scene continued.)',
+      narrative: prose || sanitizeNarrativeProse(parsedState.narrative || '') || '(Scene continued.)',
       pending_roll: parsedState.pending_roll || null,
       choices: Array.isArray(parsedState.choices) ? parsedState.choices.filter(Boolean).slice(0, 3) : [],
       state_deltas: parsedState.state_deltas || parsedState.deltas || null,
     };
   }
 
-  return { narrative: text, pending_roll: null, choices: [], state_deltas: null };
+  return {
+    narrative: sanitizeNarrativeProse(text) || '(Scene continued.)',
+    pending_roll: null,
+    choices: [],
+    state_deltas: null,
+  };
 }
 
 export interface ParsedDiceExpr {
@@ -364,12 +389,13 @@ export function resolvePendingRollFromSheet(
     }
   }
 
-  // Ensure active injuries apply their penalty without double-counting
+  // Ensure every active injury applies its penalty without double-counting AI-supplied injury mods
+  const aiModsSnapshot = [...cleanMods];
   const activeInjuries = (character.injuries || []).filter((inj) => (toFiniteInt(inj.penaltyPct) ?? 0) < 0);
   for (const inj of activeInjuries) {
     const pen = clamp(toFiniteInt(inj.penaltyPct) ?? -15, -50, -5);
     const injLower = inj.name.toLowerCase();
-    const alreadyPresent = cleanMods.some((m) => {
+    const alreadyPresent = aiModsSnapshot.some((m) => {
       const ml = m.label.toLowerCase();
       return (
         ml.includes(injLower) ||
@@ -380,7 +406,7 @@ export function resolvePendingRollFromSheet(
       );
     });
     if (!alreadyPresent) {
-      cleanMods.push({ label: `Injury: ${inj.name}`, value: pen });
+      cleanMods.push({ label: inj.name, value: pen });
     }
   }
 
@@ -396,7 +422,10 @@ export function resolvePendingRollFromSheet(
   };
 }
 
-export function buildEmptyCampaign(slotId: number): Campaign {
+export function buildEmptyCampaign(
+  slotId: number,
+  defaults?: { rulesMd?: string; worldMd?: string }
+): Campaign {
   return {
     schemaVersion: 2,
     slotId,
@@ -406,8 +435,8 @@ export function buildEmptyCampaign(slotId: number): Campaign {
     turnCount: 0,
     lastCompressedTurn: 0,
     worldName: 'Custom World',
-    rulesMd: '',
-    worldMd: '',
+    rulesMd: defaults?.rulesMd?.trim() ? defaults.rulesMd : DEFAULT_RULES_MD,
+    worldMd: defaults?.worldMd?.trim() ? defaults.worldMd : DEFAULT_WORLD_MD,
     manifest: null,
     sessionTheme: null,
     hudConfig: {
@@ -550,9 +579,18 @@ export function sanitizeBootstrappedCharacter(
   };
 }
 
-export function ensureCampaignFields(camp: Campaign): Campaign {
+export function ensureCampaignFields(
+  camp: Campaign,
+  fallback?: { rulesMd?: string; worldMd?: string }
+): Campaign {
   if (!camp.schemaVersion || camp.schemaVersion < 2) camp.schemaVersion = 2;
   if (!camp.worldName) camp.worldName = 'Custom World';
+  if (!camp.rulesMd || !String(camp.rulesMd).trim()) {
+    camp.rulesMd = fallback?.rulesMd?.trim() ? fallback.rulesMd : DEFAULT_RULES_MD;
+  }
+  if (!camp.worldMd || !String(camp.worldMd).trim()) {
+    camp.worldMd = fallback?.worldMd?.trim() ? fallback.worldMd : DEFAULT_WORLD_MD;
+  }
   if (camp.status !== 'DEAD') camp.status = 'ALIVE';
   if (!Number.isFinite(camp.turnCount) || camp.turnCount < 0) camp.turnCount = 0;
   if (!Number.isFinite(camp.lastCompressedTurn) || camp.lastCompressedTurn < 0) camp.lastCompressedTurn = 0;
@@ -839,7 +877,7 @@ GAMEPLAY CRAFT (MAKE IT FUN & ALIVE):
 
 STRICT PLAYER AGENCY & PACING (NEVER VIOLATE):
 - ZERO PUPPETEERING: Never narrate the player speaking, nodding, agreeing, drawing gear, leaving a room, or feeling an emotion unless the player explicitly typed it.
-- RESOLVE ONLY THE STATED INPUT, THEN STOP: Narrate ONLY the immediate consequence of what the player actually wrote, plus how NPCs and the environment react. Then hand control right back.
+- REACT ONLY TO THE STATED INPUT, THEN STOP: For trivial/non-risky actions, narrate ONLY the immediate consequence of what the player actually wrote, plus how NPCs and the environment react—then hand control right back. For any combat or risky action, NEVER auto-resolve the outcome: freeze right before impact and emit pending_roll.
 - NO AUTO-TRAVEL OR TIME SKIPS: Never move the player to a new location, skip a road/trail, or jump hours ahead unless the player explicitly says they travel there. If the player accepts a quest in a shop, stay in the shop until they say they leave.
 - NO TACTICAL DECISIONS FOR THE PLAYER: Even when the player says "I head to the Sunken Keep," stop when the Keep comes into view (or at the first encounter/fork). NEVER decide whether they take an NPC's advice, sneak, bypass a gate, or circle to a side entrance.
 - FILL SPACE WITH THE WORLD, NOT THE PLAYER: Describe NPC body language, dialogue, ambient sounds, clues, or threats—never extra player actions.
@@ -849,10 +887,17 @@ STRICT PLAYER AGENCY & PACING (NEVER VIOLATE):
 ENGINE LAWS:
 1. SECOND PERSON ONLY ("you", "your"). Never write "${pcName} does..." and never speak, decide, move, travel, or feel on the player's behalf. NPCs may call you "${pcCall}".
 2. STRICT CONTINUITY & ANTI-DRIFT: Treat LIVE_STATE, CHRONICLE, and last_beat as absolute canon. Never contradict established scene facts, active quests, injuries, or NPC debts, and NEVER resurrect NPCs listed in dead_npcs. Carry forward ongoing facts in scene.facts rather than dropping them; clear old-room NPCs from scene.present_npcs when moving to a new location.
-3. COHESIVE MAP & SETTING FIDELITY: Always use this world's currency (${c1Desc}), threat meter (${camp.hudConfig.localThreatLabel}), and terminology—never slip into mismatched genres. Only move location_id along connected loc.exits (or narrate multi-hop travel). When discovering a brand-new location, add it via locations_upsert with "connections":[current_location_id] so the map stays connected and cohesive.
-4. ROLL LOCK: For genuinely risky/uncertain actions, describe the tense setup and emit pending_roll (target_pct 5-95) instead of auto-resolving. Do NOT ask for rolls on trivial actions (walking, chatting, buying normal goods).
+3. MANDATORY ROLL LOCK (FREEZE BEFORE IMPACT):
+- Any combat attack, improvised throw, block/parry, dodge, grapple, spellcast under pressure, stealth attempt, trap disarm, lockpick, or contested persuasion MUST trigger \`pending_roll\` (with \`choices: []\`) UNLESS \`PLAYER_INPUT\` starts with \`[D100 ROLL RESOLVED]\`.
+- FREEZE BEFORE OUTCOME: When emitting \`pending_roll\`, write ONLY a taut 2–3 sentence setup stopping right BEFORE impact (e.g., as the blade swings down or as the stone leaves your hand). NEVER narrate whether an attack hits, misses, blocks, kills, or escapes before the player rolls.
+- ONE CHECK AT A TIME: Never bundle a defense and a counterattack (or two risky moves) into one turn. Pause on the first contested move, emit \`pending_roll\`, and wait for the roll.
+- COMBAT STATE: The moment hostilities break out, set \`combat.active: true\` and list current enemies in \`state_deltas.combat\` so combat tracking stays active.
+- Note on Player Agency: Do NOT narrate unstated player actions, reactions, or travel. Only narrate the world/NPC setup or reaction to what the player explicitly typed.
+4. COHESIVE MAP & SETTING FIDELITY: Always use this world's currency (${c1Desc}), threat meter (${camp.hudConfig.localThreatLabel}), and terminology—never slip into mismatched genres. Only move location_id along connected loc.exits (or narrate multi-hop travel). When discovering a brand-new location, add it via locations_upsert with "connections":[current_location_id] so the map stays connected and cohesive.
 5. EXACT MATH: currency1_delta, currency2_delta, local_threat_delta, major_threat_delta, and harm_tier_delta are RELATIVE CHANGE ONLY—never emit a target total as a delta! Threat changes are normally -1, +1, or +2. Never double-pay (check recent_tx & done_jobs).
 6. FAIRNESS: Never spawn authorities accusing you of a crime unless you committed one or threat >= 2.
+7. /fix_state: If PLAYER_INPUT starts with /fix_state, briefly acknowledge the correction in 1 sentence, apply the exact corrective changes in state_deltas (currency, items, location, injuries, NPCs, combat), set pending_roll to null, and provide 3 normal next-step choices.
+8. COMBAT & PROGRESSION BOOKKEEPING: Track every active enemy in state_deltas.combat.enemies with clear status (Fresh, Wounded, Staggered, Down). When all enemies are down, surrendered, or escaped, set combat.active: false and award earned Currency 2 (XP/Rep) and loot deltas cleanly in state_deltas.
 
 ${PROSE_STATE_CONTRACT}
 
@@ -1487,3 +1532,125 @@ export function buildSlashCommandResponse(camp: Campaign, raw: string): string |
   }
   return null;
 }
+
+export const WORLD_FORGE_TONES = [
+  'Gritty & Grounded',
+  'Heroic & Pulpy',
+  'Dark & Tactical',
+  'Weird & Mysterious',
+] as const;
+
+export type WorldForgeTone = (typeof WORLD_FORGE_TONES)[number];
+
+export function buildWorldForgePrompt(
+  pitch: string,
+  tone: string
+): { systemInstruction: string; userPrompt: string } {
+  const cleanPitch = String(pitch || '').trim();
+  const cleanTone = String(tone || WORLD_FORGE_TONES[0]).trim();
+
+  const systemInstruction = `You are a master tabletop RPG worldbuilder and systems designer.
+Return ONLY valid JSON with this exact shape (no markdown fences, no commentary outside JSON):
+{"rulesMd": "...", "worldMd": "..."}
+
+REQUIREMENTS FOR "rulesMd" (must follow the exact 5-section Markdown structure of DEFAULT_RULES_MD):
+- Title line: "# <RULES TITLE>" + 1-sentence pitch matching the setting and tone.
+- ## 1. App HUD & Storage Configuration
+  - Currency 1: <Thematic Currency Name> (<symbol>) — what it buys.
+  - Currency 2: <Secondary Resource/Progress Name> (<symbol or short unit>) — how it is earned/spent.
+  - Local Threat (0-5): <Thematic Local Threat Label> — what raises it locally.
+  - Major Threat (0-5): <Thematic Major Threat Label> — overarching danger/escalation.
+  - Comms Tab: <Thematic Comms/Journal Label> — notices, feeds, letters, or contacts.
+  - 3 Storage Zones: <Zone 1> | <Zone 2> | <Zone 3>.
+- ## 2. Transparent d100 Skill Checks
+  - Roll-Under Percentile (1d100), Base Skill %, Modifiers (+20% Advantage, +10% Good Gear, +0% Standard, -20% Difficult, -40% Hard), Target % clamped 5% to 95% via Roll Lock.
+  - Outcomes: Crit Success (01-05 or <= Target/10), Clean Success (<= Target), Marginal Failure (+1 to +15: succeed at a cost), Hard Failure (+16+: threat escalates), Crit Fumble (96-100: dramatic reversal).
+- ## 3. Character Creation (Level 1 / Starting Tier)
+  - 6 genre-matched Core Skills starting at 25%, distribute 100 points (max 65%): list all 6 clearly.
+  - Starting Kit (Level 1): starting Currency 1 amount, 0 Currency 2, thematic equipped weapon/tool & protection, plus backpack/utility essentials.
+- ## 4. Tactical Combat & 4-Tier Harm
+  - Setting-appropriate tactical considerations plus 4-tier Harm scale: 0 OK, 1 Scuffed, 2 Wounded (-15%), 3 Critical (-35%), 4 Down.
+- ## 5. GM Directives
+  - Strict SECOND PERSON ("you", "your"), zero player puppeteering, mandatory Roll Lock before impact on combat/risky actions, fail forward, and tone-consistent flavor.
+
+REQUIREMENTS FOR "worldMd" (must follow the exact Markdown structure of DEFAULT_WORLD_MD):
+- Title line: "# WORLD GUIDE: <EVOCATIVE WORLD NAME>" + 1-2 sentence atmospheric overview.
+- "Palette: <distinct visual color palette & lighting mood description suited to the genre>"
+- ## Six Locations
+  - Exactly 6 numbered, interconnected locations in this exact format:
+    1. <Location Name> [id: <snake_case_id>] (<Role/Type>, Threat <0-5>/5, <Faction>): <POI 1>, <POI 2>, <POI 3>. Connects: <other_id_1>, <other_id_2>.
+  - Ensure all 6 locations form one connected graph (no isolated islands), starting with a Threat 0/5 safe hub and escalating up to Threat 3-4/5 danger zones.
+- ## Notable NPCs
+  - Exactly 4 memorable NPCs with distinct roles, locations, agendas, and concrete services/prices using Currency 1.
+- ## Day 1 Starting Hooks
+  - Exactly 3 sharp, playable Day 1 hooks (Hook A, Hook B, Hook C) with clear stakes and rewards.`;
+
+  const userPrompt = `Forge a complete, cohesive, playable Solo RPG Rules file and World Guide for this concept:
+Setting Pitch: ${cleanPitch}
+Tone: ${cleanTone}
+
+Make every detail—currencies, symbols, 6 core skills, storage zones, palette, 6 interconnected locations with [id: snake_case_id] and Connects lists, 4 NPCs, and 3 Day-1 Starting Hooks—deeply tailored to the pitch and tone. Output ONLY valid JSON: {"rulesMd": "...", "worldMd": "..."}.`;
+
+  return { systemInstruction, userPrompt };
+}
+
+export function parseWorldForgeOutput(rawText: string): {
+  rulesMd: string;
+  worldMd: string;
+  worldTitle: string;
+} {
+  const parsed = safeParseJson<{ rulesMd?: unknown; worldMd?: unknown }>(rawText);
+  const rulesMd = typeof parsed?.rulesMd === 'string' ? parsed.rulesMd.trim() : '';
+  const worldMd = typeof parsed?.worldMd === 'string' ? parsed.worldMd.trim() : '';
+  if (!rulesMd || rulesMd.length < 80) {
+    throw new Error('Generated Rules file was empty or incomplete. Try again.');
+  }
+  if (!worldMd || worldMd.length < 80) {
+    throw new Error('Generated World Guide was empty or incomplete. Try again.');
+  }
+  const worldTitle = detectActiveWorldTitle(worldMd);
+  return { rulesMd, worldMd, worldTitle };
+}
+
+export function normalizeOpeningScene(
+  rawScene: unknown,
+  camp: Pick<Campaign, 'worldName' | 'locations' | 'character' | 'jobs' | 'npcs'>
+): Campaign['sceneState'] {
+  const src = rawScene && typeof rawScene === 'object' ? (rawScene as Record<string, unknown>) : null;
+  const rawNpcs = Array.isArray(src?.present_npcs)
+    ? src.present_npcs
+    : Array.isArray(src?.presentNpcs)
+      ? src.presentNpcs
+      : [];
+  const presentNpcs = Array.from(
+    new Set(rawNpcs.map((n) => String(n || '').trim()).filter(Boolean))
+  ).slice(0, 8);
+
+  const curLoc =
+    camp.locations.find((l) => l.id === camp.character.locationId) || camp.locations[0] || null;
+  const firstActiveJob = camp.jobs.find((j) => j.status === 'ACTIVE');
+
+  const rawObjective = typeof src?.objective === 'string' ? src.objective.trim() : '';
+  const objective = (
+    rawObjective ||
+    (firstActiveJob ? firstActiveJob.title : '') ||
+    (curLoc ? `Explore ${curLoc.name} and choose your opening move` : `Begin your story in ${camp.worldName}`)
+  ).slice(0, 140);
+
+  const rawFacts = Array.isArray(src?.facts)
+    ? src.facts.map((f) => String(f || '').trim()).filter(Boolean)
+    : [];
+  const facts =
+    rawFacts.length > 0
+      ? rawFacts.slice(0, 6)
+      : [
+          curLoc
+            ? `You are in ${curLoc.name} (${camp.worldName}).`
+            : `Your adventure begins in ${camp.worldName}.`,
+          ...(curLoc?.pois?.length ? [`Nearby: ${curLoc.pois.slice(0, 3).join(', ')}.`] : []),
+        ];
+
+  return { presentNpcs, objective, facts };
+}
+
+

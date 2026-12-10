@@ -26,7 +26,7 @@ import {
   WORLD_TEMPLATES,
 } from '../engine/defaults';
 import { testGeminiApiKey } from '../engine/gmClient';
-import { clamp, detectActiveWorldTitle, formatClock } from '../engine/rpgEngine';
+import { clamp, detectActiveWorldTitle, formatClock, WORLD_FORGE_TONES } from '../engine/rpgEngine';
 import { clearApiKey, loadApiKey, MAX_SLOTS, saveApiKey } from '../engine/storage';
 import type {
   AppSettings,
@@ -256,7 +256,10 @@ interface CreatorModalProps {
   worldMd: string;
   selectedModel?: GeminiModelId;
   isBusy: boolean;
+  errorMessage?: string | null;
+  onDismissError?: () => void;
   onClose: () => void;
+  onOpenWorldForge?: () => void;
   onLaunch: (payload: {
     mode: 'fresh' | 'import';
     name: string;
@@ -274,7 +277,10 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
   worldMd,
   selectedModel = 'gemini-4-hydrogen',
   isBusy,
+  errorMessage = null,
+  onDismissError,
   onClose,
+  onOpenWorldForge,
   onLaunch,
 }) => {
   const [mode, setMode] = useState<'fresh' | 'import'>('fresh');
@@ -351,9 +357,22 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {mode === 'fresh' ? (
             <>
-              <p className="m-0 text-xs text-[var(--muted)]">
-                World Guide: <strong className="text-[var(--accent)]">{worldTitle}</strong> — {modelLabel} will generate your skills, gear, currency, map nodes, theme palette, and opening scene.
-              </p>
+              <div className="rounded-xl bg-[var(--bg)] border border-[var(--border)] p-3 space-y-2">
+                <p className="m-0 text-xs text-[var(--muted)]">
+                  World Guide: <strong className="text-[var(--accent)]">{worldTitle}</strong> — {modelLabel} will generate your skills, gear, currency, map nodes, theme palette, and opening scene.
+                </p>
+                {!legacyWorld && onOpenWorldForge && (
+                  <button
+                    type="button"
+                    data-testid="creator-open-world-forge-btn"
+                    onClick={onOpenWorldForge}
+                    className="min-h-[34px] px-3 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] hover:border-[var(--accent)] text-xs font-semibold text-[var(--text)] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+                    <span>Generate New World First</span>
+                  </button>
+                )}
+              </div>
 
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-[var(--muted)]" htmlFor="creator-name">
@@ -437,6 +456,33 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
           )}
         </div>
 
+        <div
+          id="creator-error"
+          data-testid="creator-error"
+          role="alert"
+          className={
+            errorMessage
+              ? 'mx-5 mb-3 rounded-xl bg-[var(--danger)]/15 border border-[var(--danger)]/60 px-3.5 py-2.5 flex items-start justify-between gap-2.5 text-xs text-[#fca5a5]'
+              : 'hidden'
+          }
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-[var(--danger)] shrink-0 mt-0.5" aria-hidden="true" />
+            <span className="break-words">{errorMessage || ''}</span>
+          </div>
+          {onDismissError && (
+            <button
+              type="button"
+              onClick={onDismissError}
+              aria-label="Dismiss creator error"
+              data-testid="creator-error-dismiss"
+              className="shrink-0 p-1 rounded-lg text-[#fca5a5] hover:bg-[var(--danger)]/20 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
         <div className="px-5 py-3 border-t border-[var(--border)] bg-[var(--surface-alt)] flex items-center justify-end gap-2">
           <button
             type="button"
@@ -468,12 +514,16 @@ interface SettingsModalProps {
   open: boolean;
   initialTab: 'ai' | 'files' | 'theme' | 'backup';
   settings: AppSettings;
+  activeCampaign?: Campaign | null;
   hasActiveCampaign?: boolean;
+  isForgingWorld?: boolean;
   onClose: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onUpdateActiveCampaignFiles?: (patch: { rulesMd?: string; worldMd?: string }) => void;
+  onGenerateWorldAndRules?: (pitch: string, tone: string) => Promise<void>;
   onSelectPreset?: (presetKey: string) => void;
   onEnableAutoWorldTheme?: (enabled: boolean) => void;
-  onSyncWorldToActive?: (worldMdOverride?: string) => void;
+  onSyncWorldToActive?: (worldMdOverride?: string, rulesMdOverride?: string) => void;
   onExportFullBackup: () => void;
   onImportBackup: (file: File) => void;
   onRequestResetWorld?: () => void;
@@ -500,10 +550,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   initialTab,
   settings,
+  activeCampaign = null,
   hasActiveCampaign = false,
+  isForgingWorld = false,
   apiKeySaved = false,
   onClose,
   onUpdateSettings,
+  onUpdateActiveCampaignFiles,
+  onGenerateWorldAndRules,
   onSelectPreset,
   onEnableAutoWorldTheme,
   onSyncWorldToActive,
@@ -516,14 +570,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToast,
 }) => {
   const [tab, setTab] = useState<'ai' | 'files' | 'theme' | 'backup'>(initialTab);
+  const [fileScope, setFileScope] = useState<'template' | 'active'>('template');
+  const [forgePitch, setForgePitch] = useState('');
+  const [forgeTone, setForgeTone] = useState<string>(WORLD_FORGE_TONES[0]);
+  const [forgeError, setForgeError] = useState<string | null>(null);
   const [pingResult, setPingResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [testingKey, setTestingKey] = useState(false);
   const [apiKeyDraft, setApiKeyDraft] = useState('');
   const [showKey, setShowKey] = useState(false);
 
+  const effectiveScope: 'template' | 'active' =
+    fileScope === 'active' && activeCampaign ? 'active' : 'template';
+
+  const displayedWorldMd =
+    effectiveScope === 'active' && activeCampaign
+      ? activeCampaign.worldMd || settings.worldMd
+      : settings.worldMd;
+  const displayedRulesMd =
+    effectiveScope === 'active' && activeCampaign
+      ? activeCampaign.rulesMd || settings.rulesMd
+      : settings.rulesMd;
+
   const worldPreview = useMemo(
-    () => parseWorldGuideLocations(settings.worldMd, settings.rulesMd),
-    [settings.worldMd, settings.rulesMd]
+    () => parseWorldGuideLocations(displayedWorldMd, displayedRulesMd),
+    [displayedWorldMd, displayedRulesMd]
   );
 
   React.useEffect(() => {
@@ -532,8 +602,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setApiKeyDraft(loadApiKey());
       setShowKey(false);
       setPingResult(null);
+      setForgeError(null);
+      if (!activeCampaign) setFileScope('template');
     }
-  }, [open, initialTab]);
+  }, [open, initialTab, activeCampaign]);
 
   if (!open) return null;
 
@@ -574,18 +646,47 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const updateScopedFile = (key: 'rulesMd' | 'worldMd', value: string) => {
+    if (effectiveScope === 'active' && activeCampaign && onUpdateActiveCampaignFiles) {
+      onUpdateActiveCampaignFiles({ [key]: value });
+    } else {
+      onUpdateSettings({ [key]: value });
+    }
+  };
+
   const uploadMd = (file: File, key: 'rulesMd' | 'worldMd') => {
     const reader = new FileReader();
     reader.onload = () => {
       const content = String(reader.result || '');
-      onUpdateSettings({ [key]: content });
-      if (key === 'worldMd' && hasActiveCampaign && onSyncWorldToActive) {
-        onSyncWorldToActive(content);
+      if (effectiveScope === 'active' && activeCampaign && onUpdateActiveCampaignFiles) {
+        onUpdateActiveCampaignFiles({ [key]: content });
+        if (key === 'worldMd' && onSyncWorldToActive) {
+          onSyncWorldToActive(content, displayedRulesMd);
+        } else {
+          onToast(`Loaded ${file.name} into Slot ${activeCampaign.slotId}.`);
+        }
       } else {
-        onToast(`Loaded ${file.name}`);
+        onUpdateSettings({ [key]: content });
+        onToast(`Loaded ${file.name} into Default Template.`);
       }
     };
     reader.readAsText(file);
+  };
+
+  const handleForgeSubmit = async () => {
+    const pitch = forgePitch.trim();
+    if (!pitch) {
+      setForgeError('Describe a setting pitch first (genre, vibe, or currencies).');
+      return;
+    }
+    if (!onGenerateWorldAndRules) return;
+    setForgeError(null);
+    try {
+      await onGenerateWorldAndRules(pitch, forgeTone);
+      setFileScope('template');
+    } catch (err) {
+      setForgeError(err instanceof Error ? err.message : 'World Forge failed. Try again.');
+    }
   };
 
   return (
@@ -824,14 +925,175 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {tab === 'files' && (
             <>
+              {/* AI World & Rules Forge */}
+              <div
+                data-testid="world-forge-card"
+                className="rounded-xl bg-[var(--bg)] border border-[var(--accent)]/50 p-3.5 space-y-2.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-[var(--text)] flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+                      <span>AI World &amp; Rules Forge</span>
+                    </div>
+                    <div className="text-[11px] text-[var(--muted)] mt-0.5">
+                      Auto-generates a matched Rules &amp; World Guide into your Default Template without overwriting existing slots.
+                    </div>
+                  </div>
+                </div>
+
+                <input
+                  id="forge-pitch"
+                  data-testid="forge-pitch-input"
+                  type="text"
+                  value={forgePitch}
+                  onChange={(e) => {
+                    setForgePitch(e.target.value);
+                    if (forgeError) setForgeError(null);
+                  }}
+                  placeholder="e.g., Gritty 1920s gaslamp crime city with Crowns & Heat, or derelict sci-fi salvage station with Credits & Oxygen"
+                  className="w-full min-h-[40px] px-3 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-xs text-[var(--text)] placeholder:text-[var(--muted)]/80 focus:outline-none focus:border-[var(--accent)]"
+                />
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <select
+                    id="forge-tone"
+                    data-testid="forge-tone-select"
+                    aria-label="World Forge Tone"
+                    value={forgeTone}
+                    onChange={(e) => setForgeTone(e.target.value)}
+                    className="sm:w-44 min-h-[38px] px-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-xs text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+                  >
+                    {WORLD_FORGE_TONES.map((tone) => (
+                      <option key={tone} value={tone}>
+                        {tone}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    data-testid="forge-generate-btn"
+                    disabled={isForgingWorld}
+                    onClick={() => void handleForgeSubmit()}
+                    className="flex-1 min-h-[38px] px-3.5 rounded-xl bg-[var(--accent)] text-[#0b0d11] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Sparkles className={`w-3.5 h-3.5 ${isForgingWorld ? 'animate-spin' : ''}`} aria-hidden="true" />
+                    <span>{isForgingWorld ? 'Forging World & Rules...' : 'Auto-Generate World & Rules'}</span>
+                  </button>
+                </div>
+
+                {forgeError && (
+                  <div
+                    role="alert"
+                    data-testid="forge-error"
+                    className="text-[11px] text-[#fca5a5] bg-[var(--danger)]/10 border border-[var(--danger)]/40 rounded-lg px-2.5 py-1.5"
+                  >
+                    {forgeError}
+                  </div>
+                )}
+              </div>
+
+              {/* Per-Slot vs Default Template Scope Switcher */}
+              <div className="rounded-xl bg-[var(--surface-alt)] border border-[var(--border)] p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)] whitespace-nowrap">
+                    Editing Target
+                  </span>
+                  <span className="text-[11px] text-[var(--muted)]">
+                    Each slot keeps its own world
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    data-testid="files-scope-template"
+                    onClick={() => setFileScope('template')}
+                    className={`min-h-[38px] px-3 py-1.5 rounded-lg text-left text-xs font-semibold transition-colors cursor-pointer border ${
+                      effectiveScope === 'template'
+                        ? 'bg-[var(--accent)] text-[#0b0d11] border-[var(--accent)]'
+                        : 'bg-[var(--bg)] text-[var(--text)] border-[var(--border)] hover:border-[var(--accent)]'
+                    }`}
+                  >
+                    <div>Default Template</div>
+                    <div
+                      className={`text-[10px] font-normal ${
+                        effectiveScope === 'template' ? 'text-[#0b0d11]/80' : 'text-[var(--muted)]'
+                      }`}
+                    >
+                      For New Characters
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="files-scope-active"
+                    disabled={!activeCampaign}
+                    onClick={() => setFileScope('active')}
+                    className={`min-h-[38px] px-3 py-1.5 rounded-lg text-left text-xs font-semibold transition-colors border ${
+                      !activeCampaign
+                        ? 'opacity-40 cursor-not-allowed bg-[var(--bg)] text-[var(--muted)] border-[var(--border)]'
+                        : effectiveScope === 'active'
+                          ? 'bg-[var(--accent)] text-[#0b0d11] border-[var(--accent)] cursor-pointer'
+                          : 'bg-[var(--bg)] text-[var(--text)] border-[var(--border)] hover:border-[var(--accent)] cursor-pointer'
+                    }`}
+                  >
+                    <div className="truncate">
+                      {activeCampaign ? `Active Slot ${activeCampaign.slotId}` : 'No Active Campaign'}
+                    </div>
+                    <div
+                      className={`text-[10px] font-normal truncate ${
+                        effectiveScope === 'active' ? 'text-[#0b0d11]/80' : 'text-[var(--muted)]'
+                      }`}
+                    >
+                      {activeCampaign ? activeCampaign.worldName : 'Load or create a slot'}
+                    </div>
+                  </button>
+                </div>
+
+                <div
+                  data-testid="world-parse-preview"
+                  className="text-[11px] font-mono-tab text-[var(--accent-2)] pt-2 border-t border-[var(--border)] flex flex-wrap gap-x-3 gap-y-0.5"
+                >
+                  <span>World: {worldPreview.worldName}</span>
+                  <span>Regions: {worldPreview.locations.length}</span>
+                  <span>
+                    Currency: {worldPreview.hudConfig.currency1Label}
+                    {worldPreview.hudConfig.currency1Symbol ? ` (${worldPreview.hudConfig.currency1Symbol})` : ''}
+                  </span>
+                  <span>Threat: {worldPreview.hudConfig.localThreatLabel}</span>
+                </div>
+
+                {hasActiveCampaign && activeCampaign && onSyncWorldToActive && (
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-2 border-t border-[var(--border)]">
+                    <span className="text-[11px] text-[var(--muted)]">
+                      {effectiveScope === 'template'
+                        ? `Push template files into Slot ${activeCampaign.slotId} (${activeCampaign.character.name})?`
+                        : `Refresh Slot ${activeCampaign.slotId}'s map, currency & palette from these edits:`}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="sync-world-btn"
+                      onClick={() => onSyncWorldToActive(displayedWorldMd, displayedRulesMd)}
+                      className="min-h-[34px] px-3 rounded-lg bg-[var(--surface)] border border-[var(--accent)]/60 text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[#0b0d11] text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer"
+                    >
+                      <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        {effectiveScope === 'template' ? 'Push to Active Slot' : 'Sync Map & HUD'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[var(--muted)]">Quick World Presets</span>
-                  <span className="text-[11px] text-[var(--muted)]">Adapts map, palette & mood</span>
+                  <span className="text-[11px] text-[var(--muted)]">
+                    Loads into {effectiveScope === 'active' && activeCampaign ? `Slot ${activeCampaign.slotId}` : 'Default Template'}
+                  </span>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   {WORLD_TEMPLATES.map((tpl) => {
-                    const isCurrent = detectActiveWorldTitle(settings.worldMd)
+                    const isCurrent = detectActiveWorldTitle(displayedWorldMd)
                       .toLowerCase()
                       .includes(tpl.label.split('&')[0].trim().toLowerCase());
                     return (
@@ -840,11 +1102,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         type="button"
                         data-testid={`world-tpl-${tpl.id}`}
                         onClick={() => {
-                          onUpdateSettings({ worldMd: tpl.worldMd, allowSessionTheme: true });
-                          if (hasActiveCampaign && onSyncWorldToActive) {
-                            onSyncWorldToActive(tpl.worldMd);
+                          if (effectiveScope === 'active' && activeCampaign && onSyncWorldToActive) {
+                            onSyncWorldToActive(tpl.worldMd, displayedRulesMd);
                           } else {
-                            onToast(`Loaded ${tpl.label} world guide.`);
+                            onUpdateSettings({ worldMd: tpl.worldMd, allowSessionTheme: true });
+                            onToast(`Loaded ${tpl.label} into Default Template.`);
                           }
                         }}
                         className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
@@ -861,46 +1123,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              {hasActiveCampaign && onSyncWorldToActive && (
-                <div className="rounded-xl bg-[var(--bg)] border border-[var(--accent)]/50 p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-[var(--text)]">
-                        Apply World Guide to Active Campaign
-                      </div>
-                      <div className="text-[11px] text-[var(--muted)] mt-0.5">
-                        Syncs map regions, currency ({worldPreview.hudConfig.currency1Label}{' '}
-                        {worldPreview.hudConfig.currency1Symbol || ''}), HUD labels, palette, and matching rules.
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      data-testid="sync-world-btn"
-                      onClick={() => onSyncWorldToActive(settings.worldMd)}
-                      className="min-h-[38px] px-3 rounded-xl bg-[var(--accent)] text-[#0b0d11] text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 shrink-0 cursor-pointer"
-                    >
-                      <Globe className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Sync World</span>
-                    </button>
-                  </div>
-                  <div
-                    data-testid="world-parse-preview"
-                    className="text-[11px] font-mono-tab text-[var(--accent-2)] pt-1.5 border-t border-[var(--border)] flex flex-wrap gap-x-3 gap-y-0.5"
-                  >
-                    <span>World: {worldPreview.worldName}</span>
-                    <span>Regions: {worldPreview.locations.length}</span>
-                    <span>
-                      Currency: {worldPreview.hudConfig.currency1Label}
-                      {worldPreview.hudConfig.currency1Symbol ? ` (${worldPreview.hudConfig.currency1Symbol})` : ''}
-                    </span>
-                    <span>Threat: {worldPreview.hudConfig.localThreatLabel}</span>
-                  </div>
-                </div>
-              )}
-
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-[var(--muted)]">World Guide (Markdown or Plain Text)</span>
+                  <span className="text-xs font-semibold text-[var(--muted)]">
+                    World Guide ({effectiveScope === 'active' && activeCampaign ? `Slot ${activeCampaign.slotId}` : 'Default Template'})
+                  </span>
                   <div className="flex gap-1.5">
                     <label className="min-h-[32px] px-2.5 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold inline-flex items-center cursor-pointer">
                       Upload .md
@@ -919,7 +1146,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       type="button"
                       data-testid="reset-world-md-btn"
                       onClick={() => {
-                        if (onRequestResetWorld) {
+                        if (effectiveScope === 'active' && activeCampaign && onUpdateActiveCampaignFiles) {
+                          onUpdateActiveCampaignFiles({ worldMd: settings.worldMd });
+                          onToast(`Copied Default Template world into Slot ${activeCampaign.slotId}.`);
+                        } else if (onRequestResetWorld) {
                           onRequestResetWorld();
                         } else {
                           onUpdateSettings({ worldMd: DEFAULT_WORLD_MD });
@@ -928,14 +1158,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       }}
                       className="min-h-[32px] px-2.5 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold hover:border-[var(--danger)] cursor-pointer"
                     >
-                      Reset
+                      {effectiveScope === 'active' ? 'Use Template' : 'Reset'}
                     </button>
                   </div>
                 </div>
                 <textarea
                   aria-label="World Guide Markdown"
-                  value={settings.worldMd}
-                  onChange={(e) => onUpdateSettings({ worldMd: e.target.value })}
+                  data-testid="world-md-textarea"
+                  value={displayedWorldMd}
+                  onChange={(e) => updateScopedFile('worldMd', e.target.value)}
                   placeholder="# WORLD GUIDE: My World\nCurrency: Dollars ($)\n## Locations\n1. Hub City (Safe Hub, Threat 0/5): Market, Docks."
                   className="w-full min-h-[150px] p-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] font-mono-tab text-xs text-[var(--text)]"
                 />
@@ -943,7 +1174,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-[var(--muted)]">Rules File (Markdown)</span>
+                  <span className="text-xs font-semibold text-[var(--muted)]">
+                    Rules File ({effectiveScope === 'active' && activeCampaign ? `Slot ${activeCampaign.slotId}` : 'Default Template'})
+                  </span>
                   <div className="flex gap-1.5">
                     <label className="min-h-[32px] px-2.5 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold inline-flex items-center cursor-pointer">
                       Upload .md
@@ -962,7 +1195,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       type="button"
                       data-testid="reset-rules-md-btn"
                       onClick={() => {
-                        if (onRequestResetRules) {
+                        if (effectiveScope === 'active' && activeCampaign && onUpdateActiveCampaignFiles) {
+                          onUpdateActiveCampaignFiles({ rulesMd: settings.rulesMd });
+                          onToast(`Copied Default Template rules into Slot ${activeCampaign.slotId}.`);
+                        } else if (onRequestResetRules) {
                           onRequestResetRules();
                         } else {
                           onUpdateSettings({ rulesMd: DEFAULT_RULES_MD });
@@ -971,14 +1207,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       }}
                       className="min-h-[32px] px-2.5 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold hover:border-[var(--danger)] cursor-pointer"
                     >
-                      Reset
+                      {effectiveScope === 'active' ? 'Use Template' : 'Reset'}
                     </button>
                   </div>
                 </div>
                 <textarea
                   aria-label="Rules Markdown"
-                  value={settings.rulesMd}
-                  onChange={(e) => onUpdateSettings({ rulesMd: e.target.value })}
+                  data-testid="rules-md-textarea"
+                  value={displayedRulesMd}
+                  onChange={(e) => updateScopedFile('rulesMd', e.target.value)}
                   className="w-full min-h-[140px] p-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] font-mono-tab text-xs text-[var(--text)]"
                 />
               </div>

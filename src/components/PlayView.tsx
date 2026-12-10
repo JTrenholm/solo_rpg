@@ -45,7 +45,10 @@ interface Props {
   onOpenApiKeySettings: () => void;
   onSwitchModelAndRetry: () => void;
   onDismissError: () => void;
-  onSendTurn: (text: string, opts?: { isRoll?: boolean; displayRoll?: DisplayRoll }) => void;
+  onSendTurn: (
+    text: string,
+    opts?: { isRoll?: boolean; displayRoll?: DisplayRoll; clearPendingRoll?: boolean }
+  ) => void;
   onCancelGen: () => void;
   onUndo: () => void;
   onReroll: () => void;
@@ -262,7 +265,7 @@ export const PlayView: React.FC<Props> = ({
       setLockPendingVerdict(null);
       setLockSettledVerdict(null);
       const prompt = `[D100 ROLL RESOLVED] Skill: ${verdict.skill} | Target: ${verdict.target}% | Rolled: ${verdict.roll} | Result: ${verdict.outcome}. Stakes: ${stakes}. Narrate the immediate outcome and consequences.`;
-      onSendTurn(prompt, { isRoll: true, displayRoll: verdict });
+      onSendTurn(prompt, { isRoll: true, displayRoll: verdict, clearPendingRoll: true });
     }, 620);
   };
 
@@ -566,7 +569,7 @@ export const PlayView: React.FC<Props> = ({
       )}
 
       {/* Pending Roll Lock Card */}
-      {campaign.pendingRoll && campaign.status === 'ALIVE' && (
+      {campaign.pendingRoll && campaign.status === 'ALIVE' && !isBusy && (
         <div
           data-testid="roll-lock-card"
           className="mx-4 mb-2 rounded-2xl bg-[var(--surface-alt)] border border-[var(--accent)] p-4 shrink-0 space-y-3"

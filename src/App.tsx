@@ -39,6 +39,7 @@ import {
   requestCampaignBootstrap,
   requestChronicleCompress,
   requestGmTurn,
+  requestWorldAndRulesForge,
   type PlayErrorInfo,
 } from './engine/gmClient';
 import {
@@ -48,6 +49,7 @@ import {
   buildEmptyCampaign,
   buildSlashCommandResponse,
   buildStaticSystemPrompt,
+  buildWorldForgePrompt,
   clamp,
   detectActiveWorldTitle,
   ensureCampaignFields,
@@ -55,8 +57,10 @@ import {
   extractStreamingProse,
   formatClock,
   formatMoney,
+  normalizeOpeningScene,
   packRollingHistory,
   parseGameplayOutput,
+  parseWorldForgeOutput,
   resolvePendingRollFromSheet,
   safeParseJson,
   sanitizeBootstrappedCharacter,
@@ -126,10 +130,15 @@ export default function App() {
   const [companionTab, setCompanionTab] = useState<CompanionTab>('map');
 
   const [isBusy, setIsBusy] = useState(false);
+  const [isForgingWorld, setIsForgingWorld] = useState(false);
   const [streamingText, setStreamingText] = useState('');
   const [streamingStatus, setStreamingStatus] = useState('');
   const [errorBanner, setErrorBanner] = useState<PlayErrorInfo | null>(null);
-  const lastFailedRef = useRef<{ text: string; opts?: { isRoll?: boolean; displayRoll?: DisplayRoll } } | null>(null);
+  const [creatorError, setCreatorError] = useState<string | null>(null);
+  const lastFailedRef = useRef<{
+    text: string;
+    opts?: { isRoll?: boolean; displayRoll?: DisplayRoll; clearPendingRoll?: boolean };
+  } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const [rosterOpen, setRosterOpen] = useState(false);
@@ -176,9 +185,15 @@ export default function App() {
         setSlots({ 1: starter });
         setActiveSlotId(1);
       } else {
+        const initialSettings = loadSettings();
         const map: Record<number, Campaign> = {};
         saved.forEach((s) => {
-          if (s && s.slotId) map[s.slotId] = ensureCampaignFields(s);
+          if (s && s.slotId) {
+            map[s.slotId] = ensureCampaignFields(s, {
+              rulesMd: initialSettings.rulesMd,
+              worldMd: initialSettings.worldMd,
+            });
+          }
         });
         const sorted = Object.values(map).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
         setSlots(map);
@@ -259,15 +274,21 @@ export default function App() {
     showToast(`Mood lighting: ${labels[next]}`);
   }, [settings.moodLighting, showToast, updateSettings]);
 
-  const persistCampaign = useCallback(async (next: Campaign) => {
-    const clean = ensureCampaignFields(next);
-    setSlots((prev) => ({ ...prev, [clean.slotId]: clean }));
-    try {
-      await campaignDB.put(clean);
-    } catch {
-      // ignore IndexedDB transient write failure
-    }
-  }, []);
+  const persistCampaign = useCallback(
+    async (next: Campaign) => {
+      const clean = ensureCampaignFields(next, {
+        rulesMd: settings.rulesMd,
+        worldMd: settings.worldMd,
+      });
+      setSlots((prev) => ({ ...prev, [clean.slotId]: clean }));
+      try {
+        await campaignDB.put(clean);
+      } catch {
+        // ignore IndexedDB transient write failure
+      }
+    },
+    [settings.rulesMd, settings.worldMd]
+  );
 
   const updateActiveCampaign = useCallback(
     (updater: (draft: Campaign) => void) => {
@@ -275,15 +296,19 @@ export default function App() {
       setSlots((prev) => {
         const cur = prev[activeSlotId];
         if (!cur) return prev;
-        const draft = ensureCampaignFields(JSON.parse(JSON.stringify(cur)) as Campaign);
+        const fallbackFiles = { rulesMd: settings.rulesMd, worldMd: settings.worldMd };
+        const draft = ensureCampaignFields(
+          JSON.parse(JSON.stringify(cur)) as Campaign,
+          fallbackFiles
+        );
         updater(draft);
-        ensureCampaignFields(draft);
+        ensureCampaignFields(draft, fallbackFiles);
         draft.updatedAt = Date.now();
         void campaignDB.put(draft);
         return { ...prev, [activeSlotId]: draft };
       });
     },
-    [activeSlotId]
+    [activeSlotId, settings.rulesMd, settings.worldMd]
   );
 
   const maybeCompressMemory = useCallback(
@@ -382,6 +407,7 @@ export default function App() {
       opts?: {
         isRoll?: boolean;
         displayRoll?: DisplayRoll;
+        clearPendingRoll?: boolean;
         modelOverride?: GeminiModelId;
         baseCampaignOverride?: Campaign;
       }
@@ -396,6 +422,7 @@ export default function App() {
       if (!trimmed) return;
 
       const isRoll = Boolean(opts?.isRoll);
+      const shouldClearPendingRoll = Boolean(opts?.clearPendingRoll ?? isRoll);
       setErrorBanner(null);
       lastFailedRef.current = null;
 
@@ -422,17 +449,20 @@ export default function App() {
         return;
       }
 
-      // Snapshot for undo before mutating
+      // Snapshot for undo before mutating (preserves active pendingRoll for safe rollback on error/cancel)
       const preSnapshot = JSON.parse(JSON.stringify(activeCamp)) as Campaign;
       const undoEntry = { ...preSnapshot };
       delete (undoEntry as Partial<Campaign>).undoStack;
 
-      const working = ensureCampaignFields(JSON.parse(JSON.stringify(activeCamp)) as Campaign);
+      const working = ensureCampaignFields(JSON.parse(JSON.stringify(activeCamp)) as Campaign, {
+        rulesMd: settings.rulesMd,
+        worldMd: settings.worldMd,
+      });
       working.undoStack.push(undoEntry);
       if (working.undoStack.length > 10) working.undoStack.shift();
 
       if (isRoll && opts?.displayRoll) {
-        working.pendingRoll = null;
+        // Do NOT clear working.pendingRoll yet — clear only after requestGmTurn succeeds
         working.chat.push({
           id: uid('r'),
           role: 'roll',
@@ -481,7 +511,16 @@ export default function App() {
         const extraTxt = extraWorld ? `\nSCENE_WORLD_REF:\n${extraWorld}` : '';
         const liveJson = JSON.stringify(buildCompactStateSnapshot(working, compact));
 
-        const finalUserMsg = `LIVE_STATE:${liveJson}${chronTxt}${loreTxt}${extraTxt}\n\nPLAYER_INPUT:\n${trimmed}\n\n[Narrate strictly in SECOND PERSON ("you"/"your"). Resolve ONLY the player's exact input above—do NOT narrate unstated player actions, reactions, travel, or tactical choices. Describe the world/NPC response, stop immediately, and end with <<<STATE>>>...<<<END>>>.]`;
+        const isFixState = !isRoll && trimmed.toLowerCase().startsWith('/fix_state');
+        const rollReminder = isRoll
+          ? `[D100 ROLL ALREADY RESOLVED ABOVE. Narrate the immediate hit/miss outcome and consequences in SECOND PERSON ("you"/"your"), update combat/harm/items in state_deltas, set pending_roll to null, and provide 3 choices.]`
+          : isFixState
+            ? `[/fix_state CORRECTION: Briefly acknowledge the correction in 1 sentence, apply the exact corrective changes in state_deltas (currency, items, location, injuries, NPCs, combat), set pending_roll to null, and provide 3 normal next-step choices. End with <<<STATE>>>...<<<END>>>.]`
+            : working.combat?.active
+              ? `[COMBAT ACTIVE — MANDATORY ROLL CHECK: If the player attacks, throws, blocks, dodges, grapples, casts, or maneuvers under fire, DO NOT narrate whether it succeeds, hits, blocks, or kills. Write ONLY a 2-3 sentence tense setup freezing right BEFORE impact, emit pending_roll in <<<STATE>>>, and set choices to []. One check at a time.]`
+              : `[DECIDE BEFORE WRITING SENTENCE 1: Does the player's action involve combat, attack, defense, stealth, traps, climbing, or real risk of failure? If YES: freeze right BEFORE the outcome (never narrate success/failure/kills yet), set combat.active true if fighting starts, emit pending_roll, and set choices to []. If NO (trivial talk/looking/walking): narrate ONLY the world/NPC reaction in second person without puppeteering the player, stop, and end with <<<STATE>>>...<<<END>>>.]`;
+
+        const finalUserMsg = `LIVE_STATE:${liveJson}${chronTxt}${loreTxt}${extraTxt}\n\nPLAYER_INPUT:\n${trimmed}\n\n${rollReminder}`;
         const messages = [...history, { role: 'user' as const, text: finalUserMsg }];
 
         const depth =
@@ -509,6 +548,9 @@ export default function App() {
 
         const elapsedSec = ((performance.now() - t0) / 1000).toFixed(1);
         const parsed = parseGameplayOutput(rawText);
+        if (shouldClearPendingRoll) {
+          working.pendingRoll = null;
+        }
         const { pills, gotMessage, diedCause } = applyStateDeltas(working, parsed.state_deltas);
 
         if (gotMessage) {
@@ -540,7 +582,7 @@ export default function App() {
         if (diedCause) setDeathOpen(true);
         void maybeCompressMemory(working, false);
       } catch (err) {
-        // Revert unfulfilled player turn so chat never gets polluted with half-turns
+        // Revert unfulfilled turn so chat never gets polluted and any active pendingRoll is restored cleanly
         await persistCampaign(preSnapshot);
         const msg = err instanceof Error ? err.message : 'Request failed.';
         if (err instanceof MissingApiKeyError) {
@@ -550,7 +592,14 @@ export default function App() {
         } else if (msg === 'CANCELLED' || (err instanceof DOMException && err.name === 'AbortError')) {
           showToast('Generation stopped.');
         } else {
-          lastFailedRef.current = { text: trimmed, opts: { isRoll: opts?.isRoll, displayRoll: opts?.displayRoll } };
+          lastFailedRef.current = {
+            text: trimmed,
+            opts: {
+              isRoll: opts?.isRoll,
+              displayRoll: opts?.displayRoll,
+              clearPendingRoll: shouldClearPendingRoll,
+            },
+          };
           setErrorBanner(classifyApiError(err));
         }
       } finally {
@@ -609,9 +658,11 @@ export default function App() {
       importNotes: string;
     }) => {
       if (isBusy) return;
+      setCreatorError(null);
       if (!hasApiKey()) {
         setApiKeySaved(false);
         setApiKeyPromptOpen(true);
+        setCreatorError('Add your Gemini API key in Settings first to generate a new campaign.');
         showToast('Add your Gemini API key to generate a campaign.');
         return;
       }
@@ -628,15 +679,22 @@ export default function App() {
           userPrompt = `Convert these prior tabletop campaign notes into a clean active campaign JSON state matching the RULES and WORLD files. Preserve exact character stats, gear, money, NPCs, and current situation, and write a brief SECOND-PERSON recap opening scene ready for the player's next move.\n\nPRIOR NOTES:\n${payload.importNotes}`;
         }
 
-        const parsedGuide = parseWorldGuideLocations(settings.worldMd, settings.rulesMd);
+        const sourceRulesMd = creatorState.legacy?.rulesMd?.trim()
+          ? creatorState.legacy.rulesMd
+          : settings.rulesMd;
+        const sourceWorldMd = creatorState.legacy?.worldMd?.trim()
+          ? creatorState.legacy.worldMd
+          : settings.worldMd;
+
+        const parsedGuide = parseWorldGuideLocations(sourceWorldMd, sourceRulesMd);
         const adaptedRules = adaptRulesIfAutoManaged(
-          settings.rulesMd,
+          sourceRulesMd,
           parsedGuide.worldName,
           parsedGuide.genre,
           parsedGuide.hudConfig
         ).rulesMd;
 
-        const sysPrompt = `You are a tabletop RPG campaign initializer. ${BOOTSTRAP_JSON_CONTRACT}\n\nWORLD CURRENCY & HUD GUIDE: Primary currency is ${parsedGuide.hudConfig.currency1Label} (${parsedGuide.hudConfig.currency1Symbol}), Secondary currency is ${parsedGuide.hudConfig.currency2Label} (${parsedGuide.hudConfig.currency2Symbol}), Local threat is ${parsedGuide.hudConfig.localThreatLabel}, Comms tab is ${parsedGuide.hudConfig.commsLabel}.\n\n--- RULES ---\n${trimClean(adaptedRules, 6000)}\n\n--- WORLD ---\n${trimClean(settings.worldMd, 7000)}`;
+        const sysPrompt = `You are a tabletop RPG campaign initializer. ${BOOTSTRAP_JSON_CONTRACT}\n\nWORLD CURRENCY & HUD GUIDE: Primary currency is ${parsedGuide.hudConfig.currency1Label} (${parsedGuide.hudConfig.currency1Symbol}), Secondary currency is ${parsedGuide.hudConfig.currency2Label} (${parsedGuide.hudConfig.currency2Symbol}), Local threat is ${parsedGuide.hudConfig.localThreatLabel}, Comms tab is ${parsedGuide.hudConfig.commsLabel}.\n\n--- RULES ---\n${trimClean(adaptedRules, 6000)}\n\n--- WORLD ---\n${trimClean(sourceWorldMd, 7000)}`;
         const { rawText, usedModel } = await requestCampaignBootstrap(
           sysPrompt,
           userPrompt,
@@ -644,9 +702,12 @@ export default function App() {
         );
         const data = safeParseJson<Record<string, unknown>>(rawText);
 
-        const camp = buildEmptyCampaign(creatorState.slotId);
+        const camp = buildEmptyCampaign(creatorState.slotId, {
+          rulesMd: adaptedRules,
+          worldMd: sourceWorldMd,
+        });
         camp.rulesMd = adaptedRules;
-        camp.worldMd = settings.worldMd;
+        camp.worldMd = sourceWorldMd;
         if (creatorState.legacy) {
           camp.graveyard = [
             ...(creatorState.legacy.graveyard || []),
@@ -799,6 +860,7 @@ export default function App() {
             notes: String(j.notes || ''),
           }));
         }
+        camp.sceneState = normalizeOpeningScene(data.openingScene, camp);
         camp.suggestedChoices = Array.isArray(data.openingChoices)
           ? (data.openingChoices as string[]).slice(0, 3)
           : [];
@@ -813,11 +875,14 @@ export default function App() {
 
         await persistCampaign(camp);
         setActiveSlotId(camp.slotId);
+        setCreatorError(null);
         setCreatorState({ open: false, slotId: camp.slotId, legacy: null });
         setMobileTab('play');
         showToast(`Campaign launched: ${camp.character.name}`);
       } catch (e) {
-        showToast(e instanceof Error ? e.message : 'Failed to generate campaign.');
+        const errMsg = e instanceof Error ? e.message : 'Failed to generate campaign.';
+        setCreatorError(errMsg);
+        showToast(errMsg);
       } finally {
         setIsBusy(false);
       }
@@ -922,22 +987,55 @@ export default function App() {
   const unreadCount = campaign ? campaign.messages.filter((m) => m.unread).length : 0;
   const harmIdx = clamp(campaign?.character.harmTier || 0, 0, 4);
 
+  const handleUpdateActiveCampaignFiles = useCallback(
+    (patch: { rulesMd?: string; worldMd?: string }) => {
+      if (!activeSlotId) return;
+      updateActiveCampaign((draft) => {
+        if (typeof patch.rulesMd === 'string') draft.rulesMd = patch.rulesMd;
+        if (typeof patch.worldMd === 'string') draft.worldMd = patch.worldMd;
+      });
+    },
+    [activeSlotId, updateActiveCampaign]
+  );
+
+  const handleGenerateWorldAndRules = useCallback(
+    async (pitch: string, tone: string) => {
+      if (!hasApiKey()) {
+        setApiKeySaved(false);
+        setApiKeyPromptOpen(true);
+        throw new Error('Add your Gemini API key in Settings first to use the AI World Forge.');
+      }
+      setIsForgingWorld(true);
+      try {
+        const { systemInstruction, userPrompt } = buildWorldForgePrompt(pitch, tone);
+        const { rawText } = await requestWorldAndRulesForge(
+          systemInstruction,
+          userPrompt,
+          settings.selectedModel
+        );
+        const { rulesMd, worldMd, worldTitle } = parseWorldForgeOutput(rawText);
+        updateSettings({ rulesMd, worldMd, allowSessionTheme: true });
+        showToast(`Forged "${worldTitle}" — ready to launch a new character!`);
+      } finally {
+        setIsForgingWorld(false);
+      }
+    },
+    [settings.selectedModel, showToast, updateSettings]
+  );
+
   const handleSyncWorldToActive = useCallback(
-    (worldMdOverride?: string) => {
+    (worldMdOverride?: string, rulesMdOverride?: string) => {
       const md = worldMdOverride ?? settings.worldMd;
-      const parsed = parseWorldGuideLocations(md, settings.rulesMd);
-      const { rulesMd: adaptedRules, adapted } = adaptRulesIfAutoManaged(
-        settings.rulesMd,
+      const baseRules = rulesMdOverride ?? settings.rulesMd;
+      const parsed = parseWorldGuideLocations(md, baseRules);
+      const { rulesMd: adaptedRules } = adaptRulesIfAutoManaged(
+        baseRules,
         parsed.worldName,
         parsed.genre,
         parsed.hudConfig
       );
 
-      const settingsPatch: Partial<AppSettings> = { allowSessionTheme: true };
-      if (adapted && adaptedRules !== settings.rulesMd) {
-        settingsPatch.rulesMd = adaptedRules;
-      }
-      updateSettings(settingsPatch);
+      updateSettings({ allowSessionTheme: true });
 
       if (!activeSlotId) {
         showToast(`World ready: ${parsed.worldName} (${parsed.hudConfig.currency1Symbol})`);
@@ -1442,6 +1540,7 @@ export default function App() {
         }}
         onOpenCreator={(slotId, legacy) => {
           setRosterOpen(false);
+          setCreatorError(null);
           setCreatorState({ open: true, slotId, legacy: legacy || null });
         }}
         onExportSlot={(slotId) => {
@@ -1464,10 +1563,21 @@ export default function App() {
         open={creatorState.open}
         slotId={creatorState.slotId}
         legacyWorld={creatorState.legacy}
-        worldMd={settings.worldMd}
+        worldMd={creatorState.legacy?.worldMd || settings.worldMd}
         selectedModel={settings.selectedModel}
         isBusy={isBusy}
-        onClose={() => setCreatorState((prev) => ({ ...prev, open: false }))}
+        errorMessage={creatorError}
+        onDismissError={() => setCreatorError(null)}
+        onClose={() => {
+          setCreatorError(null);
+          setCreatorState((prev) => ({ ...prev, open: false }));
+        }}
+        onOpenWorldForge={() => {
+          setCreatorError(null);
+          setCreatorState((prev) => ({ ...prev, open: false }));
+          setSettingsTab('files');
+          setSettingsOpen(true);
+        }}
         onLaunch={(payload) => void handleLaunchCampaign(payload)}
       />
 
@@ -1475,10 +1585,14 @@ export default function App() {
         open={settingsOpen}
         initialTab={settingsTab}
         settings={settings}
+        activeCampaign={campaign}
         hasActiveCampaign={Boolean(campaign)}
+        isForgingWorld={isForgingWorld}
         apiKeySaved={apiKeySaved}
         onClose={() => setSettingsOpen(false)}
         onUpdateSettings={updateSettings}
+        onUpdateActiveCampaignFiles={handleUpdateActiveCampaignFiles}
+        onGenerateWorldAndRules={handleGenerateWorldAndRules}
         onSelectPreset={(presetKey) => {
           updateSettings({ fallbackTheme: presetKey, allowSessionTheme: false });
           if (activeSlotId) {

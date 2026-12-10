@@ -36,11 +36,12 @@ function getBrowserAiClient(apiKeyOverride?: string): GoogleGenAI {
   return new GoogleGenAI({ apiKey });
 }
 
-function mapThinkingLevel(depth: ThinkingDepth | string, model: string): ThinkingLevel {
+function mapThinkingLevel(depth: ThinkingDepth | 'OFF' | string, model: string): ThinkingLevel {
   if (model === MEMORY_MODEL) {
     return ThinkingLevel.MINIMAL;
   }
   const d = String(depth || 'LOW').toUpperCase();
+  if (d === 'OFF') return model === 'gemini-4-argon' ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL;
   if (d === 'HIGH') return ThinkingLevel.HIGH;
   if (d === 'MEDIUM') return ThinkingLevel.MEDIUM;
   return ThinkingLevel.LOW;
@@ -133,8 +134,10 @@ async function generateWithFallback(
   opts: {
     contents: unknown;
     systemInstruction: string;
-    thinkingDepth: ThinkingDepth;
+    thinkingDepth: ThinkingDepth | 'OFF';
     responseMimeType?: string;
+    maxOutputTokens?: number;
+    temperature?: number;
     primaryModel?: GeminiModelId;
     fallbackModel?: GeminiModelId;
   }
@@ -142,7 +145,7 @@ async function generateWithFallback(
   const primary = opts.primaryModel || loadSelectedModel() || PLAY_MODEL;
   const fallback = opts.fallbackModel || (primary === MEMORY_MODEL ? PLAY_MODEL : MEMORY_MODEL);
 
-  const callModel = async (model: string, depth: ThinkingDepth): Promise<TurnResponse> => {
+  const callModel = async (model: string, depth: ThinkingDepth | 'OFF'): Promise<TurnResponse> => {
     const level = mapThinkingLevel(depth, model);
     const config: Record<string, unknown> = {
       systemInstruction: opts.systemInstruction,
@@ -150,6 +153,12 @@ async function generateWithFallback(
     };
     if (opts.responseMimeType) {
       config.responseMimeType = opts.responseMimeType;
+    }
+    if (typeof opts.maxOutputTokens === 'number') {
+      config.maxOutputTokens = opts.maxOutputTokens;
+    }
+    if (typeof opts.temperature === 'number') {
+      config.temperature = opts.temperature;
     }
     const response = await ai.models.generateContent({
       model,
@@ -272,6 +281,27 @@ export async function requestCampaignBootstrap(
   });
   if (!res.rawText.trim()) {
     throw new Error('Campaign generator returned empty output.');
+  }
+  return { rawText: res.rawText, usedModel: res.usedModel };
+}
+
+export async function requestWorldAndRulesForge(
+  systemInstruction: string,
+  prompt: string,
+  model?: GeminiModelId
+): Promise<{ rawText: string; usedModel: string }> {
+  const ai = getBrowserAiClient();
+  const res = await generateWithFallback(ai, {
+    contents: prompt,
+    systemInstruction,
+    thinkingDepth: 'OFF',
+    responseMimeType: 'application/json',
+    maxOutputTokens: 3072,
+    temperature: 0.8,
+    primaryModel: model || loadSelectedModel() || PLAY_MODEL,
+  });
+  if (!res.rawText.trim()) {
+    throw new Error('World Forge returned empty output.');
   }
   return { rawText: res.rawText, usedModel: res.usedModel };
 }
