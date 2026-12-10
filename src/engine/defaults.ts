@@ -83,17 +83,17 @@ export const GM_STYLES: Record<GmStyleKey, { name: string; prompt: string }> = {
   cinematic: {
     name: 'Punchy & Cinematic',
     prompt:
-      'Write 2-3 taut, vivid paragraphs (~120-200 words). Lead with immediate consequence or sensory detail, give NPCs distinct spoken voices and agendas, push the scene forward, and end on a sharp choice or rising pressure.',
+      'Write 1-2 tight, vivid paragraphs (~60-130 words) for small moments or dialogue, and 2-3 paragraphs (~130-190 words) only for major reveals or action. Lead with immediate consequence or sensory detail, give NPCs distinct spoken voices and agendas, and stop cleanly on a sharp opening or rising pressure.',
   },
   gritty: {
     name: 'Gritty & Tactical',
     prompt:
-      'Write lean, grounded, tense prose (~110-180 words). Emphasize positioning, lighting, leverage, scarce supplies, and unforgiving consequences. NPCs are pragmatic, self-interested, and remember slights.',
+      'Write 1-2 lean, grounded, tense paragraphs (~55-120 words) for small moments or dialogue, and 2-3 paragraphs (~120-170 words) only for major reveals or action. Emphasize positioning, lighting, leverage, scarce supplies, and unforgiving consequences. NPCs are pragmatic, self-interested, and remember slights.',
   },
   rich: {
     name: 'Rich & Atmospheric',
     prompt:
-      'Write immersive, evocative prose (~180-280 words) with layered atmosphere, subtle character tells, and living world texture—while keeping momentum brisk and ending on a clear opening for the player.',
+      'Write 1-2 evocative paragraphs (~80-150 words) for small moments or dialogue, and 2-3 paragraphs (~150-240 words) only for major reveals or action. Focus on layered atmosphere, subtle character tells, and living world texture—stopping cleanly to hand control back to the player.',
   },
 };
 

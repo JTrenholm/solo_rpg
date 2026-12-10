@@ -481,7 +481,7 @@ export default function App() {
         const extraTxt = extraWorld ? `\nSCENE_WORLD_REF:\n${extraWorld}` : '';
         const liveJson = JSON.stringify(buildCompactStateSnapshot(working, compact));
 
-        const finalUserMsg = `LIVE_STATE:${liveJson}${chronTxt}${loreTxt}${extraTxt}\n\nPLAYER_INPUT:\n${trimmed}\n\n[Stay strictly consistent with LIVE_STATE, CHRONICLE, present NPCs, injuries, debts, and connected map exits. Narrate strictly in SECOND PERSON ("you"/"your") and end with <<<STATE>>>...<<<END>>>.]`;
+        const finalUserMsg = `LIVE_STATE:${liveJson}${chronTxt}${loreTxt}${extraTxt}\n\nPLAYER_INPUT:\n${trimmed}\n\n[Narrate strictly in SECOND PERSON ("you"/"your"). Resolve ONLY the player's exact input above—do NOT narrate unstated player actions, reactions, travel, or tactical choices. Describe the world/NPC response, stop immediately, and end with <<<STATE>>>...<<<END>>>.]`;
         const messages = [...history, { role: 'user' as const, text: finalUserMsg }];
 
         const depth =

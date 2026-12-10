@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createStarterCampaign, DEFAULT_RULES_MD, DEFAULT_WORLD_MD, defaultSettings } from './defaults';
+import { createStarterCampaign, DEFAULT_RULES_MD, DEFAULT_WORLD_MD, defaultSettings, GM_STYLES } from './defaults';
 import { normalizeLocationGraph, placeNewLocationCoords } from './mapGraph';
 import {
   applyStateDeltas,
@@ -674,5 +674,24 @@ test('showActionTray defaults to true while GM keeps generating choices for inst
 
   assert.ok(promptShown.includes('ALWAYS GIVE 3 DISTINCT CHOICES'));
   assert.ok(promptHidden.includes('ALWAYS GIVE 3 DISTINCT CHOICES'));
+});
+
+test('GM_STYLES and buildStaticSystemPrompt enforce strict player agency and zero puppeteering', () => {
+  for (const style of Object.values(GM_STYLES)) {
+    assert.ok(!/push the scene forward/i.test(style.prompt));
+    assert.ok(style.prompt.includes('1-2'));
+    assert.ok(style.prompt.includes('2-3'));
+  }
+
+  const camp = createStarterCampaign(1);
+  const sysPrompt = buildStaticSystemPrompt(camp, defaultSettings());
+  assert.ok(sysPrompt.includes('STRICT PLAYER AGENCY & PACING (NEVER VIOLATE):'));
+  assert.ok(sysPrompt.includes('ZERO PUPPETEERING:'));
+  assert.ok(sysPrompt.includes('RESOLVE ONLY THE STATED INPUT, THEN STOP:'));
+  assert.ok(sysPrompt.includes('NO AUTO-TRAVEL OR TIME SKIPS:'));
+  assert.ok(sysPrompt.includes('NO TACTICAL DECISIONS FOR THE PLAYER:'));
+  assert.ok(sysPrompt.includes('FILL SPACE WITH THE WORLD, NOT THE PLAYER:'));
+  assert.ok(sysPrompt.includes('EXAMPLE OF WHAT NOT TO DO:'));
+  assert.ok(sysPrompt.includes('EXAMPLE OF CORRECT RESPONSE:'));
 });
 
