@@ -34,11 +34,13 @@ test('dice expression parser and roller handle standard and modified dice', () =
   assert.equal(rolled.detail, '2d6+3 = 11 [4, 4] +3');
 });
 
-test('d100 roll resolution handles crits, clean hits, marginal fails, hard fails, and fumbles', () => {
+test('d100 roll resolution handles crits, clean hits, success with a cost, hard fails, and fumbles', () => {
   assert.equal(resolveD100Roll('Stealth', 60, 4).outcome, 'CRITICAL SUCCESS');
   assert.equal(resolveD100Roll('Stealth', 60, 55).outcome, 'CLEAN SUCCESS');
-  assert.equal(resolveD100Roll('Stealth', 60, 70).outcome, 'MARGINAL FAILURE');
-  assert.equal(resolveD100Roll('Stealth', 60, 88).outcome, 'HARD FAILURE');
+  const swc = resolveD100Roll('Stealth', 60, 80);
+  assert.equal(swc.outcome, 'SUCCESS WITH A COST');
+  assert.equal(swc.tone, 'warn');
+  assert.equal(resolveD100Roll('Stealth', 60, 81).outcome, 'HARD FAILURE');
   assert.equal(resolveD100Roll('Stealth', 60, 99).outcome, 'CRITICAL FUMBLE');
 });
 

@@ -9,6 +9,7 @@ import {
   buildCompactStateSnapshot,
   buildEmptyCampaign,
   buildLegacyBootstrapNote,
+  buildResolvedRollPrompt,
   buildStaticSystemPrompt,
   buildTurnRollReminder,
   buildWorldForgePrompt,
@@ -362,9 +363,12 @@ test('rollDiceExpr handles adversarial & malformed inputs safely without throwin
   // d100 verdict boundaries
   assert.equal(resolveD100Roll('Stealth', 50, 1).outcome, 'CRITICAL SUCCESS');
   assert.equal(resolveD100Roll('Stealth', 50, 50).outcome, 'CLEAN SUCCESS');
-  assert.equal(resolveD100Roll('Stealth', 50, 55).outcome, 'MARGINAL FAILURE');
-  assert.equal(resolveD100Roll('Stealth', 50, 75).outcome, 'HARD FAILURE');
-  assert.equal(resolveD100Roll('Stealth', 50, 99).outcome, 'CRITICAL FUMBLE');
+  assert.equal(resolveD100Roll('Stealth', 50, 55).outcome, 'SUCCESS WITH A COST');
+  assert.equal(resolveD100Roll('Stealth', 50, 70).outcome, 'SUCCESS WITH A COST');
+  assert.equal(resolveD100Roll('Stealth', 50, 70).tone, 'warn');
+  assert.equal(resolveD100Roll('Stealth', 50, 71).outcome, 'HARD FAILURE');
+  assert.equal(resolveD100Roll('Stealth', 50, 96).outcome, 'CRITICAL FUMBLE');
+  assert.equal(resolveD100Roll('Stealth', 85, 96).outcome, 'CRITICAL FUMBLE');
 });
 
 test('resolvePendingRollFromSheet enforces injury penalties and 5..95 clamping', () => {
@@ -1075,6 +1079,59 @@ test('legacy world continuity keeps new hero chronicle clean, creates single thi
   const freshSys = buildStaticSystemPrompt(freshCamp, defaultSettings());
   assert.ok(!freshSys.includes('LEGACY PROTAGONIST SEPARATION'));
 });
+
+test('fair tabletop roll tuning: SUCCESS WITH A COST prompt, unmatched skill base 45, and tightened RISKY_VERB_RE', () => {
+  // 1. Roll prompt explicitly instructs GM not to make SUCCESS WITH A COST whiff
+  const swc = resolveD100Roll('Lockpicking', 50, 70);
+  assert.equal(swc.outcome, 'SUCCESS WITH A COST');
+  assert.equal(swc.tone, 'warn');
+  const rollPrompt = buildResolvedRollPrompt(swc, 'Open the vault before patrol arrives');
+  assert.ok(rollPrompt.includes('Result: SUCCESS WITH A COST'));
+  assert.ok(
+    rollPrompt.includes(
+      "If Result is SUCCESS WITH A COST, the player's action SUCCEEDS and achieves their main goal, but introduces a sharp complication, cost, or twist—do NOT make them whiff."
+    )
+  );
+
+  // 2. Unmatched skill in resolvePendingRollFromSheet defaults base to 45
+  const camp = createStarterCampaign(1);
+  camp.character.injuries = [];
+  const unmatched = resolvePendingRollFromSheet(
+    {
+      skill: 'Deep-Sea Navigation',
+      base_pct: 25,
+      modifiers: [{ label: 'Rough Chop', value: -10 }],
+      target_pct: 15,
+      stakes: 'Steer clear of the reef',
+    },
+    camp.character
+  );
+  assert.equal(unmatched.skill, 'Deep-Sea Navigation');
+  assert.equal(unmatched.base_pct, 45);
+  assert.equal(unmatched.target_pct, 35);
+
+  // 3. Tightened RISKY_VERB_RE omits everyday conversational/movement verbs but keeps combat/sabotage/stealth/deception
+  for (const routine of [
+    'I jump across the puddle on the lane',
+    'I climb the inn stairs to my room',
+    'I grab a mug of ale from the counter',
+    'I convince the barkeep to share local news',
+    'I persuade Marta to give us directions',
+  ]) {
+    assert.equal(detectRiskyPlayerAction(routine, false), false, `Routine action should not force roll: ${routine}`);
+  }
+
+  for (const risky of [
+    'I shoot the watchman from the balcony',
+    'I sneak past the cellar sentinel',
+    'I hack the security terminal',
+    'I bluff the gate captain with forged papers',
+    'I steal the key ring from his belt',
+  ]) {
+    assert.equal(detectRiskyPlayerAction(risky, false), true, `Risky action must trigger detector: ${risky}`);
+  }
+});
+
 
 
 

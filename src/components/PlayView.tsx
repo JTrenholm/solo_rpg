@@ -21,7 +21,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { PlayErrorInfo } from '../engine/gmClient';
-import { resolveD100Roll, rollDiceExpr } from '../engine/rpgEngine';
+import { buildResolvedRollPrompt, resolveD100Roll, rollDiceExpr } from '../engine/rpgEngine';
 import type { Campaign, DisplayRoll } from '../engine/types';
 import type { ActiveMoodInfo } from '../engine/worldAtmosphere';
 import { MarkdownText } from './MarkdownText';
@@ -264,7 +264,7 @@ export const PlayView: React.FC<Props> = ({
       setLockRollReq(null);
       setLockPendingVerdict(null);
       setLockSettledVerdict(null);
-      const prompt = `[D100 ROLL RESOLVED] Skill: ${verdict.skill} | Target: ${verdict.target}% | Rolled: ${verdict.roll} | Result: ${verdict.outcome}. Stakes: ${stakes}. Narrate the immediate outcome and consequences.`;
+      const prompt = buildResolvedRollPrompt(verdict, stakes);
       onSendTurn(prompt, { isRoll: true, displayRoll: verdict, clearPendingRoll: true });
     }, 620);
   };

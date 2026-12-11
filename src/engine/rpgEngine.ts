@@ -364,7 +364,7 @@ export function parseGameplayOutput(raw: string): ParsedTurnOutput {
 }
 
 export const RISKY_VERB_RE =
-  /\b(shoot|shot|fire|firing|snipe|stab|slash|swing|strike|punch|kick|tackle|grapple|choke|attack|ambush|throw|heave|hurl|block|parry|dodge|dive|sneak|pickpocket|lockpick|pick the lock|hack|bypass|crack|climb|leap|jump|steal|grab|wrestle|disarm|bend|reshape|conjure|bluff|lie|deceive|forge|intimidate|bribe|persuade|convince)\b/i;
+  /\b(shoot|shot|fire|firing|snipe|stab|slash|swing|strike|punch|kick|tackle|grapple|choke|attack|ambush|throw|heave|hurl|block|parry|dodge|dive|sneak|pickpocket|lockpick|pick the lock|hack|bypass|crack|leap|steal|wrestle|disarm|bend|reshape|conjure|bluff|lie|deceive|forge|intimidate|bribe)\b/i;
 
 export const SAFE_NEGATION_RE =
   /\b(don't|do not|never|stop|holster|lower|drop|put away|sheathe|lower my)\b/i;
@@ -456,10 +456,14 @@ export function resolveD100Roll(skill: string, targetPct: number, rollVal: numbe
   if (roll >= 96) {
     return { skill, roll, target, outcome: 'CRITICAL FUMBLE', tone: 'danger' };
   }
-  if (roll - target <= 15) {
-    return { skill, roll, target, outcome: 'MARGINAL FAILURE', tone: 'warn' };
+  if (roll - target <= 20) {
+    return { skill, roll, target, outcome: 'SUCCESS WITH A COST', tone: 'warn' };
   }
   return { skill, roll, target, outcome: 'HARD FAILURE', tone: 'danger' };
+}
+
+export function buildResolvedRollPrompt(verdict: DisplayRoll, stakes: string): string {
+  return `[D100 ROLL RESOLVED] Skill: ${verdict.skill} | Target: ${verdict.target}% | Rolled: ${verdict.roll} | Result: ${verdict.outcome}. Stakes: ${stakes}. Narrate the immediate outcome and consequences. If Result is SUCCESS WITH A COST, the player's action SUCCEEDS and achieves their main goal, but introduces a sharp complication, cost, or twist—do NOT make them whiff.`;
 }
 
 export function resolvePendingRollFromSheet(
@@ -486,8 +490,7 @@ export function resolvePendingRollFromSheet(
     });
   }
 
-  const fallbackBase = toFiniteInt(pendingRoll.base_pct) ?? 40;
-  const basePct = clamp(matched ? Math.round(matched.value) : fallbackBase, 5, 95);
+  const basePct = clamp(matched ? Math.round(matched.value) : 45, 5, 95);
   const skillLabel = matched ? matched.name : rawSkill;
 
   // Normalize modifiers and remove zero/invalid entries
@@ -1731,7 +1734,7 @@ REQUIREMENTS FOR "rulesMd" (must follow the exact 5-section Markdown structure o
   - 3 Storage Zones: <Zone 1> | <Zone 2> | <Zone 3>.
 - ## 2. Transparent d100 Skill Checks
   - Roll-Under Percentile (1d100), Base Skill %, Modifiers (+20% Advantage, +10% Good Gear, +0% Standard, -20% Difficult, -40% Hard), Target % clamped 5% to 95% via Roll Lock.
-  - Outcomes: Crit Success (01-05 or <= Target/10), Clean Success (<= Target), Marginal Failure (+1 to +15: succeed at a cost), Hard Failure (+16+: threat escalates), Crit Fumble (96-100: dramatic reversal).
+  - Outcomes: Crit Success (01-05 or <= Target/10), Clean Success (<= Target), Success with a Cost (+1 to +20: achieve your main goal with a sharp complication, cost, or twist), Hard Failure (+21+: threat escalates), Crit Fumble (96-100: dramatic reversal).
 - ## 3. Character Creation (Level 1 / Starting Tier)
   - 6 genre-matched Core Skills starting at 25%, distribute 100 points (max 65%): list all 6 clearly.
   - Starting Kit (Level 1): starting Currency 1 amount, 0 Currency 2, thematic equipped weapon/tool & protection, plus backpack/utility essentials.

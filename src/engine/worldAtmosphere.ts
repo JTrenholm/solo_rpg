@@ -451,7 +451,7 @@ ${spec.subtitle}
 ## 2. Transparent d100 Skill Checks
 Roll-Under Percentile (1d100). Before any risky or uncertain action, state Base Skill %, Modifiers, and Target % (clamped 5% to 95%) via the Roll Lock.
 - Advantage / Clever Plan: +20% | Good Gear: +10% | Standard: +0% | Difficult: -20% | Hard: -40%.
-- Outcomes: Crit Success (01-05 or <= Target/10), Clean Success (<= Target), Marginal Failure (+1 to +15: succeed at a cost or snag), Hard Failure (+16+: threat escalates), Crit Fumble (96-100: dramatic reversal).
+- Outcomes: Crit Success (01-05 or <= Target/10), Clean Success (<= Target), Success with a Cost (+1 to +20: achieve your main goal with a sharp complication, cost, or twist), Hard Failure (+21+: threat escalates), Crit Fumble (96-100: dramatic reversal).
 
 ## 3. Character Creation (Tier 1)
 6 Core Skills start at 25%, distribute 100 points (max 65%): ${spec.skills}.
