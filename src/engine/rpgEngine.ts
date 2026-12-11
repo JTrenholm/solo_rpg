@@ -24,6 +24,7 @@ import type {
   ShopItem,
   ShopItemType,
   ShopOffer,
+  SkillEntry,
   StateDeltas,
   StoryArcState,
 } from './types';
@@ -2542,4 +2543,319 @@ export function normalizeOpeningScene(
   return { presentNpcs, objective, facts };
 }
 
+/* --------------------------------------------------------------------------
+   CHARACTER CREATOR: RULES SKILL PARSER & POINT-BUY ALLOCATOR
+   -------------------------------------------------------------------------- */
+export interface RulesSkillConfig {
+  base: number;
+  budget: number;
+  max: number;
+  skillNames: string[];
+}
 
+export interface CreatorCustomSkillsState {
+  enabled: boolean;
+  base: number;
+  budget: number;
+  max: number;
+  skills: SkillEntry[];
+}
+
+export const DEFAULT_FALLBACK_SKILL_NAMES: string[] = [
+  'Combat & Athletics',
+  'Ranged & Reflex',
+  'Stealth & Infiltration',
+  'Tech & Lore',
+  'Perception & Survival',
+  'Persuasion & Streetwise',
+];
+
+function cleanParsedSkillLabel(raw: string): string {
+  return String(raw || '')
+    .replace(/[*_`~]/g, '')
+    .replace(/^\s*(?:\d+[.)]\s*|[-•*]\s*)/, '')
+    .replace(/\s*\([^)]*\)\s*$/g, '')
+    .replace(/[.。;]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function parseRulesSkillConfig(rulesMd: string): RulesSkillConfig {
+  const src = String(rulesMd || '');
+  const lines = src.split(/\r?\n/);
+
+  // 1. Find the skill-creation line (e.g. "6 Core Skills start at 25%, distribute 100 points (max 65%): ...")
+  const skillLineIdx = lines.findIndex((ln) =>
+    /(?:core\s+skills|starting\s+skills|skills?\s+start(?:ing)?\s+at|distribute\s+\d+\s*(?:points?|pts?))/i.test(
+      ln
+    )
+  );
+  const skillSectionIdx = lines.findIndex((ln) =>
+    /^#{1,4}\s*.*(?:core\s+skills|character\s+creation|skills)/i.test(ln)
+  );
+
+  // Build search window for numeric parameters (prefer skill creation line/section, else whole rules file)
+  const paramSearchText = [
+    skillLineIdx >= 0 ? lines.slice(skillLineIdx, skillLineIdx + 3).join(' ') : '',
+    skillSectionIdx >= 0 ? lines.slice(skillSectionIdx, skillSectionIdx + 10).join(' ') : '',
+    src,
+  ].join('\n');
+
+  const baseMatch =
+    paramSearchText.match(/start(?:ing)?\s+(?:at|with)\s+(\d{1,2})\s*%/i) ||
+    paramSearchText.match(/(\d{1,2})\s*%\s*base/i) ||
+    paramSearchText.match(/base\s*[:=]?\s*(\d{1,2})\s*%/i);
+  const budgetMatch =
+    paramSearchText.match(/distribute\s+(\d{1,3})\s*(?:points?|pts?)/i) ||
+    paramSearchText.match(/(\d{1,3})\s*(?:points?|pts?)\s*(?:to\s+distribute|budget|pool|point[\s-]?buy)/i) ||
+    paramSearchText.match(/(?:point\s+budget|budget)\s*[:=]?\s*(\d{1,3})/i);
+  const maxMatch =
+    paramSearchText.match(/max(?:imum)?\s*[:=]?\s*(\d{1,2})\s*%/i) ||
+    paramSearchText.match(/cap(?:ped)?\s*(?:at)?\s*[:=]?\s*(\d{1,2})\s*%/i);
+
+  const parsedBase = baseMatch ? Number(baseMatch[1]) : 40;
+  const parsedBudget = budgetMatch ? Number(budgetMatch[1]) : 100;
+  const parsedMax = maxMatch ? Number(maxMatch[1]) : 80;
+
+  const base = clamp(Number.isFinite(parsedBase) ? parsedBase : 40, 5, 70);
+  const max = clamp(
+    Number.isFinite(parsedMax) ? parsedMax : 80,
+    Math.min(95, Math.max(base + 10, 40)),
+    95
+  );
+
+  // 2. Extract skill names: Strategy A — inline comma-separated after ':' on skill creation line
+  let extracted: string[] = [];
+  if (skillLineIdx >= 0) {
+    const targetLine = lines[skillLineIdx];
+    const colonIdx = targetLine.lastIndexOf(':');
+    if (colonIdx >= 0) {
+      const afterColon = targetLine.slice(colonIdx + 1).trim();
+      const parts = afterColon
+        .split(/[,;]+/)
+        .map(cleanParsedSkillLabel)
+        .filter((s) => s.length >= 2 && s.length <= 42 && !/^\d+%?$/.test(s) && !/^list all/i.test(s));
+      if (parts.length >= 4) {
+        extracted = parts.slice(0, 6);
+      }
+    }
+  }
+
+  // Strategy B — bulleted or numbered list under Core Skills / Character Creation heading (e.g. World Forge output)
+  if (extracted.length < 4) {
+    const startIdx = skillSectionIdx >= 0 ? skillSectionIdx + 1 : skillLineIdx >= 0 ? skillLineIdx + 1 : -1;
+    if (startIdx >= 0) {
+      const bulletSkills: string[] = [];
+      for (let i = startIdx; i < Math.min(lines.length, startIdx + 16); i++) {
+        const ln = lines[i].trim();
+        if (!ln) continue;
+        if (/^#{1,4}\s+/.test(ln)) break;
+        if (/^[-•*]\s+|^\d+[.)]\s+/.test(ln)) {
+          // Strip leading bullet, then take title before ':', '—', '–', or ' - '
+          const stripped = ln.replace(/^[-•*]\s+|^\d+[.)]\s+/, '').trim();
+          const splitTitle = stripped.split(/\s*(?::|—|–|\s-\s)\s*/)[0] || '';
+          const cleaned = cleanParsedSkillLabel(splitTitle);
+          if (
+            cleaned.length >= 2 &&
+            cleaned.length <= 42 &&
+            !/^(?:starting|currency|local|major|comms|abilities|3 storage|harm|advantage|outcomes)/i.test(
+              cleaned
+            )
+          ) {
+            bulletSkills.push(cleaned);
+          }
+        }
+        if (bulletSkills.length >= 6) break;
+      }
+      if (bulletSkills.length >= 4) {
+        extracted = bulletSkills.slice(0, 6);
+      }
+    }
+  }
+
+  const skillNames = extracted.length >= 4 ? extracted : [...DEFAULT_FALLBACK_SKILL_NAMES];
+  const maxSpendable = Math.max(5, (max - base) * skillNames.length);
+  const budget = clamp(Number.isFinite(parsedBudget) ? parsedBudget : 100, 5, Math.min(300, maxSpendable));
+
+  return { base, budget, max, skillNames };
+}
+
+export function buildInitialCustomSkills(rulesMd: string): CreatorCustomSkillsState {
+  const cfg = parseRulesSkillConfig(rulesMd);
+  return {
+    enabled: false,
+    base: cfg.base,
+    budget: cfg.budget,
+    max: cfg.max,
+    skills: cfg.skillNames.map((name) => ({ name, value: cfg.base })),
+  };
+}
+
+export function getCustomSkillsSpent(state: Pick<CreatorCustomSkillsState, 'base' | 'skills'>): number {
+  return state.skills.reduce((sum, sk) => sum + Math.max(0, sk.value - state.base), 0);
+}
+
+export function getCustomSkillsRemaining(
+  state: Pick<CreatorCustomSkillsState, 'base' | 'budget' | 'skills'>
+): number {
+  return Math.max(0, state.budget - getCustomSkillsSpent(state));
+}
+
+export function adjustCustomSkill(
+  state: CreatorCustomSkillsState,
+  skillIndex: number,
+  delta: number
+): CreatorCustomSkillsState {
+  if (skillIndex < 0 || skillIndex >= state.skills.length) return state;
+  const remaining = getCustomSkillsRemaining(state);
+  const current = state.skills[skillIndex].value;
+  let nextValue = current;
+  if (delta > 0) {
+    const allowedAdd = Math.min(delta, remaining, Math.max(0, state.max - current));
+    nextValue = current + allowedAdd;
+  } else if (delta < 0) {
+    const allowedSub = Math.min(Math.abs(delta), Math.max(0, current - state.base));
+    nextValue = current - allowedSub;
+  }
+  const nextSkills = state.skills.map((sk, idx) =>
+    idx === skillIndex ? { ...sk, value: nextValue } : sk
+  );
+  return {
+    ...state,
+    enabled: true,
+    skills: nextSkills,
+  };
+}
+
+export function resetCustomSkills(state: CreatorCustomSkillsState): CreatorCustomSkillsState {
+  return {
+    ...state,
+    enabled: false,
+    skills: state.skills.map((sk) => ({ ...sk, value: state.base })),
+  };
+}
+
+const ARCHETYPE_SKILL_AFFINITIES: Record<string, { primary: RegExp; secondary: RegExp; fallbackOrder: number[] }> = {
+  fighter: {
+    primary: /melee|brawn|blade|sword|cutlass|brawl|combat|fight|athlet|might|force|heavy|boarding|grit|weapon/i,
+    secondary: /ranged|firearm|gun|rifle|flintlock|reflex|zero-g|survival|tactic|intimidation|endur/i,
+    fallbackOrder: [0, 1, 4, 5, 2, 3],
+  },
+  rogue: {
+    primary: /stealth|trap|lock|sneak|shadow|thief|infiltrat|tail|ambush|smuggl|subterfuge|sleight/i,
+    secondary: /ranged|reflex|blade|percep|recon|sensor|scout|guile|agil|street|firearm/i,
+    fallbackOrder: [3, 1, 4, 5, 0, 2],
+  },
+  mage: {
+    primary: /arcana|magic|spell|rune|lore|tech|hack|net|cyber|science|eng|system|rigg|occult|ritual|xenolog|investigat|forensic|seamanship|navig/i,
+    secondary: /percep|survival|medic|scholar|craft|mind|psi|ranged|sensor|guile|persuad/i,
+    fallbackOrder: [2, 4, 3, 5, 1, 0],
+  },
+  support: {
+    primary: /persuad|persuasion|guile|social|charm|talk|speech|decep|street|contact|fixer|barter|trade|negoti|parley|command|interrog|diplom|lead/i,
+    secondary: /percep|investigat|lore|insight|stealth|recon|reflex|survival|arcana|tech/i,
+    fallbackOrder: [5, 4, 2, 3, 1, 0],
+  },
+};
+
+export function allocateSkillsFromArchetype(
+  state: CreatorCustomSkillsState,
+  vibeId: string
+): CreatorCustomSkillsState {
+  const count = state.skills.length;
+  if (count === 0) return state;
+
+  const step = state.budget % 5 === 0 ? 5 : 1;
+  const allocated = state.skills.map((sk) => ({ name: sk.name, value: state.base }));
+  let remaining = state.budget;
+
+  if (vibeId === 'wildcard' || !ARCHETYPE_SKILL_AFFINITIES[vibeId]) {
+    // Even balanced spread across all skills in clean steps
+    let cursor = 0;
+    let guard = 0;
+    while (remaining > 0 && guard < 500) {
+      guard++;
+      const idx = cursor % count;
+      cursor++;
+      const room = state.max - allocated[idx].value;
+      if (room <= 0) {
+        if (allocated.every((s) => s.value >= state.max)) break;
+        continue;
+      }
+      const add = Math.min(step, remaining, room);
+      allocated[idx].value += add;
+      remaining -= add;
+    }
+    return { ...state, enabled: true, skills: allocated };
+  }
+
+  const affinity = ARCHETYPE_SKILL_AFFINITIES[vibeId];
+  const scored = state.skills.map((sk, idx) => {
+    let score = 0;
+    if (affinity.primary.test(sk.name)) score += 30;
+    if (affinity.secondary.test(sk.name)) score += 12;
+    // Tie-breaker using deterministic fallback preference order
+    const orderRank = affinity.fallbackOrder.indexOf(idx);
+    score += orderRank >= 0 ? count - orderRank : 0;
+    return { idx, score };
+  });
+  scored.sort((a, b) => b.score - a.score);
+
+  // Target share ratios across ranked slots (strongest bias on top 2, solid on 3rd, light on 4th)
+  const shareRatios = count >= 6 ? [0.35, 0.3, 0.2, 0.1, 0.05, 0] : [0.4, 0.3, 0.2, 0.1];
+  for (let rank = 0; rank < scored.length && remaining > 0; rank++) {
+    const idx = scored[rank].idx;
+    const ratio = shareRatios[rank] ?? 0;
+    const desired = Math.round((state.budget * ratio) / step) * step;
+    const room = state.max - allocated[idx].value;
+    const add = Math.min(desired, remaining, room);
+    if (add > 0) {
+      allocated[idx].value += add;
+      remaining -= add;
+    }
+  }
+
+  // Distribute any rounding remainder to top-ranked skills with headroom
+  let pass = 0;
+  while (remaining > 0 && pass < 200) {
+    pass++;
+    let progressed = false;
+    for (let rank = 0; rank < scored.length && remaining > 0; rank++) {
+      const idx = scored[rank].idx;
+      const room = state.max - allocated[idx].value;
+      if (room > 0) {
+        const add = Math.min(step, remaining, room);
+        allocated[idx].value += add;
+        remaining -= add;
+        progressed = true;
+      }
+    }
+    if (!progressed) break;
+  }
+
+  return {
+    ...state,
+    enabled: true,
+    skills: allocated,
+  };
+}
+
+export function buildCustomSkillsBootstrapBlock(skills: SkillEntry[] | null | undefined): string {
+  if (!Array.isArray(skills) || skills.length === 0) return '';
+  const summary = skills.map((s) => `${s.name}: ${s.value}%`).join(', ');
+  return `\nPLAYER-CHOSEN STARTING SKILLS (EXACT POINT-BUY — MUST USE THESE EXACT SKILL NAMES AND VALUES, AND REFLECT THESE STRENGTHS IN THE OPENING SCENE): ${summary}`;
+}
+
+export function applyCustomSkillsOverride(
+  character: CharacterSheet,
+  customSkills: SkillEntry[] | null | undefined
+): CharacterSheet {
+  if (!Array.isArray(customSkills) || customSkills.length === 0) return character;
+  return {
+    ...character,
+    skills: customSkills.map((sk) => ({
+      name: String(sk.name || 'Skill').trim() || 'Skill',
+      value: clamp(Math.round(Number(sk.value) || 40), 5, 95),
+    })),
+  };
+}

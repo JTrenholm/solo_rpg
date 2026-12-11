@@ -3,12 +3,17 @@ import test from 'node:test';
 import { createStarterCampaign, DEFAULT_RULES_MD, DEFAULT_WORLD_MD, defaultSettings, GM_STYLES } from './defaults';
 import { normalizeLocationGraph, placeNewLocationCoords } from './mapGraph';
 import {
+  adjustCustomSkill,
+  allocateSkillsFromArchetype,
+  applyCustomSkillsOverride,
   applyLegacyWorldToCampaign,
   applyStateDeltas,
   BOOTSTRAP_JSON_CONTRACT,
   buildCompactStateSnapshot,
+  buildCustomSkillsBootstrapBlock,
   buildEmptyCampaign,
   buildHardcodedEngineLaws,
+  buildInitialCustomSkills,
   buildLegacyBootstrapNote,
   buildResolvedRollPrompt,
   buildScopePacingDirective,
@@ -16,18 +21,22 @@ import {
   buildTurnRollReminder,
   buildWorldForgePrompt,
   CAMPAIGN_SCOPES,
+  DEFAULT_FALLBACK_SKILL_NAMES,
   detectDefaultScopeFromWorldMd,
   detectRiskyPlayerAction,
   ensureCampaignFields,
   extractStreamingProse,
   formatMoney,
+  getCustomSkillsRemaining,
   isShopItemRepeatable,
   normalizeOpeningScene,
   normalizeStoryArc,
   parseGameplayOutput,
+  parseRulesSkillConfig,
   parseWorldForgeOutput,
   PROSE_STATE_CONTRACT,
   purchaseShopItem,
+  resetCustomSkills,
   resetTransientCampaignState,
   resolveD100Roll,
   resolvePendingRollFromSheet,
@@ -1562,6 +1571,105 @@ test('4-mode Campaign Scope system (oneshot, mission, linear, sandbox), legacy m
   const snapDone = buildCompactStateSnapshot(missionCamp, true);
   assert.ok(snapDone.arc && snapDone.arc.completed === true);
 });
+
+test('Quick Create point-buy skill parser, archetype preset allocator, bounds enforcement, and launch hard-override', () => {
+  // 1. Parse DEFAULT_RULES_MD inline comma-separated skills
+  const defCfg = parseRulesSkillConfig(DEFAULT_RULES_MD);
+  assert.equal(defCfg.base, 25);
+  assert.equal(defCfg.budget, 100);
+  assert.equal(defCfg.max, 65);
+  assert.deepEqual(defCfg.skillNames, [
+    'Melee & Brawn',
+    'Ranged & Reflex',
+    'Arcana & Magic',
+    'Stealth & Traps',
+    'Survival & Perception',
+    'Persuasion & Guile',
+  ]);
+
+  // 2. Parse World Forge bulleted 6 Core Skills format with custom base/budget/max
+  const forgedRules = `# CYBER HEIST RULES
+## 2. 6 Core Skills
+6 Core Skills starting at 40%, distribute 100 points (max 80%):
+- **Chrome & Firearms**: Close quarters gunplay and blades.
+- **Netrunning & ICE**: Breaking corp subnets.
+- **Stealth & Locks**: Slipping cameras and security doors.
+- **Streetwise & Fixer**: Dealing with brokers and gangs.
+- **Hardware & Drones**: Repairing rigs and bots.
+- **Recon & Optics**: Spotting ambushes and tells.`;
+  const forgedCfg = parseRulesSkillConfig(forgedRules);
+  assert.equal(forgedCfg.base, 40);
+  assert.equal(forgedCfg.budget, 100);
+  assert.equal(forgedCfg.max, 80);
+  assert.deepEqual(forgedCfg.skillNames, [
+    'Chrome & Firearms',
+    'Netrunning & ICE',
+    'Stealth & Locks',
+    'Streetwise & Fixer',
+    'Hardware & Drones',
+    'Recon & Optics',
+  ]);
+
+  // 3. Graceful fallback on unstructured custom rules
+  const fallbackCfg = parseRulesSkillConfig('# Freeform Narrative Rules\nJust roll vibes.');
+  assert.equal(fallbackCfg.base, 40);
+  assert.equal(fallbackCfg.budget, 100);
+  assert.equal(fallbackCfg.max, 80);
+  assert.deepEqual(fallbackCfg.skillNames, DEFAULT_FALLBACK_SKILL_NAMES);
+
+  // 4. Point-buy increment/decrement clamps [base, max], enforces remaining budget, and auto-enables
+  let state = buildInitialCustomSkills(DEFAULT_RULES_MD);
+  assert.equal(state.enabled, false);
+  assert.equal(getCustomSkillsRemaining(state), 100);
+
+  state = adjustCustomSkill(state, 3, 5); // Stealth & Traps 25 -> 30
+  assert.equal(state.enabled, true);
+  assert.equal(state.skills[3].value, 30);
+  assert.equal(getCustomSkillsRemaining(state), 95);
+
+  // Cannot drop below base
+  state = adjustCustomSkill(state, 0, -5);
+  assert.equal(state.skills[0].value, 25);
+
+  // Cannot exceed max (65)
+  for (let i = 0; i < 12; i++) {
+    state = adjustCustomSkill(state, 3, 5);
+  }
+  assert.equal(state.skills[3].value, 65);
+  assert.equal(getCustomSkillsRemaining(state), 60);
+
+  // 5. Preset from Archetype spends exact budget and biases Rogue toward Stealth/Reflex
+  const rogue = allocateSkillsFromArchetype(buildInitialCustomSkills(DEFAULT_RULES_MD), 'rogue');
+  assert.equal(rogue.enabled, true);
+  assert.equal(getCustomSkillsRemaining(rogue), 0);
+  const stealth = rogue.skills.find((s) => s.name === 'Stealth & Traps')!.value;
+  const melee = rogue.skills.find((s) => s.name === 'Melee & Brawn')!.value;
+  assert.ok(stealth > melee, `Rogue Stealth (${stealth}) should exceed Melee (${melee})`);
+  for (const sk of rogue.skills) {
+    assert.ok(sk.value >= rogue.base && sk.value <= rogue.max);
+  }
+
+  // Wildcard distributes balanced exact budget
+  const wildcard = allocateSkillsFromArchetype(buildInitialCustomSkills(DEFAULT_RULES_MD), 'wildcard');
+  assert.equal(getCustomSkillsRemaining(wildcard), 0);
+
+  // Reset restores base and clears enabled flag
+  const reset = resetCustomSkills(rogue);
+  assert.equal(reset.enabled, false);
+  assert.equal(getCustomSkillsRemaining(reset), 100);
+  assert.ok(reset.skills.every((s) => s.value === 25));
+
+  // 6. Launch prompt block + hard-override guarantee AI can never alter player's chosen skills
+  const promptBlock = buildCustomSkillsBootstrapBlock(rogue.skills);
+  assert.ok(promptBlock.includes('PLAYER-CHOSEN STARTING SKILLS'));
+  assert.ok(promptBlock.includes(`Stealth & Traps: ${stealth}%`));
+
+  const camp = buildEmptyCampaign(1);
+  camp.character.skills = [{ name: 'AI Hallucinated Skill', value: 99 }];
+  const overridden = applyCustomSkillsOverride(camp.character, rogue.skills);
+  assert.deepEqual(overridden.skills, rogue.skills);
+});
+
 
 
 

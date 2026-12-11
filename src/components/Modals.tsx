@@ -30,11 +30,17 @@ import {
 } from '../engine/defaults';
 import { testGeminiApiKey } from '../engine/gmClient';
 import {
+  adjustCustomSkill,
+  allocateSkillsFromArchetype,
+  buildInitialCustomSkills,
   clamp,
   detectActiveWorldTitle,
   detectDefaultScopeFromWorldMd,
   formatClock,
+  getCustomSkillsRemaining,
+  resetCustomSkills,
   WORLD_FORGE_TONES,
+  type CreatorCustomSkillsState,
 } from '../engine/rpgEngine';
 import { clearApiKey, loadApiKey, MAX_SLOTS, saveApiKey } from '../engine/storage';
 import type {
@@ -44,9 +50,10 @@ import type {
   GeminiModelId,
   GmStyleKey,
   MoodLightingKey,
+  SkillEntry,
   ThinkingDepth,
 } from '../engine/types';
-import { parseWorldGuideLocations } from '../engine/worldAtmosphere';
+import { adaptRulesIfAutoManaged, parseWorldGuideLocations } from '../engine/worldAtmosphere';
 import { PWAInstallButton } from './PWAInstallButton';
 
 /* --------------------------------------------------------------------------
@@ -264,6 +271,7 @@ interface CreatorModalProps {
   slotId: number;
   legacyWorld: Campaign | null;
   worldMd: string;
+  rulesMd: string;
   selectedModel?: GeminiModelId;
   isBusy: boolean;
   errorMessage?: string | null;
@@ -278,6 +286,7 @@ interface CreatorModalProps {
     concept: string;
     hook: string;
     importNotes: string;
+    customSkills?: SkillEntry[] | null;
   }) => void;
 }
 
@@ -286,6 +295,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
   slotId,
   legacyWorld,
   worldMd,
+  rulesMd,
   selectedModel = 'gemini-4-hydrogen',
   isBusy,
   errorMessage = null,
@@ -294,11 +304,24 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
   onOpenWorldForge,
   onLaunch,
 }) => {
+  const effectiveRulesMd = useMemo(() => {
+    const parsedGuide = parseWorldGuideLocations(worldMd, rulesMd);
+    return adaptRulesIfAutoManaged(
+      rulesMd,
+      parsedGuide.worldName,
+      parsedGuide.genre,
+      parsedGuide.hudConfig
+    ).rulesMd;
+  }, [worldMd, rulesMd]);
+
   const [mode, setMode] = useState<'fresh' | 'import'>('fresh');
   const [name, setName] = useState(() => QUICK_NAMES[Math.floor(Math.random() * QUICK_NAMES.length)]);
   const [vibeId, setVibeId] = useState('wildcard');
   const [selectedScope, setSelectedScope] = useState<CampaignScope>(() =>
     detectDefaultScopeFromWorldMd(worldMd)
+  );
+  const [customSkills, setCustomSkills] = useState<CreatorCustomSkillsState>(() =>
+    buildInitialCustomSkills(effectiveRulesMd)
   );
   const [concept, setConcept] = useState('');
   const [hook, setHook] = useState('');
@@ -312,13 +335,16 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
       setSelectedScope(
         legacyWorld ? 'sandbox' : detectDefaultScopeFromWorldMd(worldMd)
       );
+      setCustomSkills(buildInitialCustomSkills(effectiveRulesMd));
       setConcept('');
       setHook('');
       setImportNotes('');
     }
-  }, [open, slotId, legacyWorld, worldMd]);
+  }, [open, slotId, legacyWorld, worldMd, effectiveRulesMd]);
 
   if (!open) return null;
+
+  const remainingPoints = getCustomSkillsRemaining(customSkills);
 
   const worldTitle = legacyWorld ? legacyWorld.worldName : detectActiveWorldTitle(worldMd);
   const modelLabel =
@@ -478,6 +504,132 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
                 </div>
               </div>
 
+              <details
+                className="adv-box group rounded-xl bg-[var(--bg)] border border-[var(--border)] overflow-hidden"
+                data-testid="creator-custom-skills-details"
+              >
+                <summary className="px-3.5 py-2.5 flex items-center justify-between gap-2 cursor-pointer select-none text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-alt)]/60 transition-colors list-none [&::-webkit-details-marker]:hidden">
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <span className="text-[var(--muted)] transition-transform duration-150 group-open:rotate-90 inline-block">
+                      ▸
+                    </span>
+                    <span className="truncate">Custom Character Sheet &amp; Skills (Optional)</span>
+                  </span>
+                  <span
+                    data-testid="creator-custom-skills-badge"
+                    className={`font-mono-tab text-[10px] font-bold px-2 py-0.5 rounded-md border shrink-0 ${
+                      customSkills.enabled
+                        ? 'bg-[var(--accent)]/15 border-[var(--accent)]/50 text-[var(--accent)]'
+                        : 'bg-[var(--surface-alt)] border-[var(--border)] text-[var(--muted)]'
+                    }`}
+                  >
+                    {customSkills.enabled ? 'CUSTOM ON' : 'AUTO'}
+                  </span>
+                </summary>
+
+                <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[var(--border)] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div
+                      data-testid="creator-points-remaining"
+                      className={`font-mono-tab text-xs font-bold ${
+                        remainingPoints === 0 ? 'text-[var(--success)]' : 'text-[var(--accent)]'
+                      }`}
+                    >
+                      Points Remaining: {remainingPoints} / {customSkills.budget}
+                    </div>
+                    <div className="font-mono-tab text-[10px] text-[var(--muted)]">
+                      Base {customSkills.base}% · Max {customSkills.max}%
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="creator-skills-preset-btn"
+                      onClick={() =>
+                        setCustomSkills((prev) => allocateSkillsFromArchetype(prev, vibeId))
+                      }
+                      className="min-h-[34px] px-3 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] hover:border-[var(--accent)] text-xs font-semibold text-[var(--text)] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+                      <span>Preset from Archetype</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="creator-skills-reset-btn"
+                      onClick={() => setCustomSkills((prev) => resetCustomSkills(prev))}
+                      className="min-h-[34px] px-3 rounded-lg bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent)] text-xs font-semibold text-[var(--muted)] hover:text-[var(--text)] cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  </div>
+
+                  <div className="space-y-1.5" data-testid="creator-skills-list">
+                    {customSkills.skills.map((sk, idx) => {
+                      const canDec = sk.value > customSkills.base;
+                      const canInc = sk.value < customSkills.max && remainingPoints > 0;
+                      return (
+                        <div
+                          key={`${sk.name}-${idx}`}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--border)]"
+                        >
+                          <span className="text-xs font-medium text-[var(--text)] truncate min-w-0 flex-1">
+                            {sk.name}
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              data-testid={`creator-skill-dec-${idx}`}
+                              aria-label={`Decrease ${sk.name} by 5%`}
+                              disabled={!canDec}
+                              onClick={() =>
+                                setCustomSkills((prev) => adjustCustomSkill(prev, idx, -5))
+                              }
+                              className="min-h-[30px] min-w-[34px] px-2 rounded-md bg-[var(--surface-alt)] border border-[var(--border)] hover:border-[var(--accent)] disabled:opacity-35 disabled:cursor-not-allowed font-mono-tab text-[11px] font-bold text-[var(--text)] cursor-pointer"
+                            >
+                              -5
+                            </button>
+                            <span
+                              data-testid={`creator-skill-val-${idx}`}
+                              className="font-mono-tab text-xs font-bold text-[var(--text)] w-[40px] text-center"
+                            >
+                              {sk.value}%
+                            </span>
+                            <button
+                              type="button"
+                              data-testid={`creator-skill-inc-${idx}`}
+                              aria-label={`Increase ${sk.name} by 5%`}
+                              disabled={!canInc}
+                              onClick={() =>
+                                setCustomSkills((prev) => adjustCustomSkill(prev, idx, 5))
+                              }
+                              className="min-h-[30px] min-w-[34px] px-2 rounded-md bg-[var(--surface-alt)] border border-[var(--border)] hover:border-[var(--accent)] disabled:opacity-35 disabled:cursor-not-allowed font-mono-tab text-[11px] font-bold text-[var(--text)] cursor-pointer"
+                            >
+                              +5
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <label className="flex items-center gap-2 pt-1 text-[11px] text-[var(--muted)] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      data-testid="creator-skills-enabled-checkbox"
+                      checked={customSkills.enabled}
+                      onChange={(e) =>
+                        setCustomSkills((prev) => ({ ...prev, enabled: e.target.checked }))
+                      }
+                      className="rounded border-[var(--border)] accent-[var(--accent)] cursor-pointer"
+                    />
+                    <span>
+                      Lock these exact starting skills on campaign launch (auto-enabled on edit)
+                    </span>
+                  </label>
+                </div>
+              </details>
+
               <label className="block space-y-1.5">
                 <span className="text-xs font-semibold text-[var(--muted)]">
                   Concept / Background (Optional)
@@ -565,6 +717,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
                 concept,
                 hook,
                 importNotes,
+                customSkills: customSkills.enabled ? customSkills.skills : null,
               })
             }
             className="min-h-[42px] px-5 rounded-xl bg-[var(--accent)] text-[#0b0d11] text-sm font-semibold inline-flex items-center gap-2 hover:opacity-90 disabled:opacity-50 cursor-pointer"

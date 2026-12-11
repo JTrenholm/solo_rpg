@@ -44,10 +44,12 @@ import {
   type PlayErrorInfo,
 } from './engine/gmClient';
 import {
+  applyCustomSkillsOverride,
   applyLegacyWorldToCampaign,
   applyStateDeltas,
   BOOTSTRAP_JSON_CONTRACT,
   buildCompactStateSnapshot,
+  buildCustomSkillsBootstrapBlock,
   buildEmptyCampaign,
   buildLegacyBootstrapNote,
   buildSlashCommandResponse,
@@ -98,6 +100,7 @@ import {
   type DisplayRoll,
   type GeminiModelId,
   type MoodLightingKey,
+  type SkillEntry,
   type ThemePalette,
 } from './engine/types';
 import {
@@ -715,6 +718,7 @@ export default function App() {
       concept: string;
       hook: string;
       importNotes: string;
+      customSkills?: SkillEntry[] | null;
     }) => {
       if (isBusy) return;
       setCreatorError(null);
@@ -738,6 +742,10 @@ export default function App() {
         sandbox:
           'CAMPAIGN SCOPE: PERSISTENT OPEN WORLD (SANDBOX). Create 6 interconnected open districts (distinct x 15-85, y 12-50), set storyArc.mode="sandbox", and open in the safe hub with open-ended Day 1 hooks.',
       };
+      const customSkillsOverride =
+        payload.mode === 'fresh' && Array.isArray(payload.customSkills) && payload.customSkills.length > 0
+          ? payload.customSkills
+          : null;
       setIsBusy(true);
       try {
         let userPrompt = '';
@@ -748,7 +756,8 @@ export default function App() {
         if (payload.mode === 'fresh') {
           const vibe = VIBE_CHIPS.find((v) => v.id === payload.vibeId) || VIBE_CHIPS[4];
           const legacyNote = buildLegacyBootstrapNote(payload.name, legacyWorld);
-          userPrompt = `Bootstrap a brand-new Level 1 / starting-tier campaign strictly following the RULES and WORLD files.\nCharacter Name: ${payload.name}\nArchetype: ${vibe.label} (${vibe.desc})\nCampaign Scope: ${scopeDef.label} (${scopeDef.badge})\nConcept: ${payload.concept || 'Fit the world organically'}\nStarting Hook Preference: ${payload.hook || 'Pick the most exciting opening hook from the World Guide'}${legacyNote}\n${scopeBootstrapHint[chosenScope]}\nEnsure 6 core skills following the rules, starting inventory, starting abilities/spells/perks from the rules, 3-5 NPCs, and a vivid ${povPhrase} opening scene.`;
+          const customSkillsBlock = buildCustomSkillsBootstrapBlock(customSkillsOverride);
+          userPrompt = `Bootstrap a brand-new Level 1 / starting-tier campaign strictly following the RULES and WORLD files.\nCharacter Name: ${payload.name}\nArchetype: ${vibe.label} (${vibe.desc})\nCampaign Scope: ${scopeDef.label} (${scopeDef.badge})\nConcept: ${payload.concept || 'Fit the world organically'}\nStarting Hook Preference: ${payload.hook || 'Pick the most exciting opening hook from the World Guide'}${legacyNote}${customSkillsBlock}\n${scopeBootstrapHint[chosenScope]}\nEnsure 6 core skills following the rules, starting inventory, starting abilities/spells/perks from the rules, 3-5 NPCs, and a vivid ${povPhrase} opening scene.`;
         } else {
           userPrompt = `Convert these prior tabletop campaign notes into a clean active campaign JSON state matching the RULES and WORLD files. Preserve exact character stats, gear, abilities/spells, money, NPCs, and current situation, set storyArc.mode="${chosenScope}", and write a brief ${povPhrase} recap opening scene ready for the player's next move.\n\nPRIOR NOTES:\n${payload.importNotes}`;
         }
@@ -841,6 +850,9 @@ export default function App() {
             camp.character,
             { isImport: payload.mode === 'import' }
           );
+        }
+        if (customSkillsOverride) {
+          camp.character = applyCustomSkillsOverride(camp.character, customSkillsOverride);
         }
         if (Array.isArray(data.inventory)) {
           camp.inventory = data.inventory.map((it: Record<string, unknown>) => ({
@@ -1688,6 +1700,7 @@ export default function App() {
         slotId={creatorState.slotId}
         legacyWorld={creatorState.legacy}
         worldMd={creatorState.legacy?.worldMd || settings.worldMd}
+        rulesMd={creatorState.legacy?.rulesMd || settings.rulesMd}
         selectedModel={settings.selectedModel}
         isBusy={isBusy}
         errorMessage={creatorError}
