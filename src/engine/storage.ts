@@ -111,6 +111,10 @@ export function loadSettings(): AppSettings {
         parsed.gmStyle && ['cinematic', 'gritty', 'rich'].includes(parsed.gmStyle)
           ? parsed.gmStyle
           : def.gmStyle,
+      narrationPov:
+        parsed.narrationPov === 'third' || parsed.narrationPov === 'second'
+          ? parsed.narrationPov
+          : def.narrationPov,
       thinkingDepth:
         parsed.thinkingDepth && ['LOW', 'MEDIUM', 'HIGH'].includes(parsed.thinkingDepth)
           ? parsed.thinkingDepth

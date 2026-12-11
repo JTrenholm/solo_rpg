@@ -28,6 +28,7 @@ import { MoodLightingLayer } from './components/MoodLightingLayer';
 import { PlayView } from './components/PlayView';
 import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
 import {
+  CAMPAIGN_SCOPES,
   createStarterCampaign,
   DEFAULT_RULES_MD,
   DEFAULT_WORLD_MD,
@@ -61,15 +62,19 @@ import {
   extractStreamingProse,
   formatClock,
   formatMoney,
+  normalizeAbilityEntry,
   normalizeOpeningScene,
+  normalizeStoryArc,
   packRollingHistory,
   parseGameplayOutput,
   parseWorldForgeOutput,
+  purchaseShopItem,
   resetTransientCampaignState,
   resolvePendingRollFromSheet,
   safeParseJson,
   sanitizeBootstrappedCharacter,
   selectRelevantLore,
+  stripShopAutoBuyDeltas,
   trimClean,
   uid,
 } from './engine/rpgEngine';
@@ -89,6 +94,7 @@ import {
   type AppSettings,
   type Campaign,
   type CampaignManifest,
+  type CampaignScope,
   type DisplayRoll,
   type GeminiModelId,
   type MoodLightingKey,
@@ -133,6 +139,8 @@ export default function App() {
 
   const [mobileTab, setMobileTab] = useState<MainTab>('play');
   const [companionTab, setCompanionTab] = useState<CompanionTab>('map');
+  const [gearSubtab, setGearSubtab] = useState<number>(0);
+  const [prefillInput, setPrefillInput] = useState<{ text: string; seq: number } | null>(null);
 
   const [isBusy, setIsBusy] = useState(false);
   const [isForgingWorld, setIsForgingWorld] = useState(false);
@@ -523,6 +531,7 @@ export default function App() {
           isFixState,
           combatActive: Boolean(working.combat?.active),
           looksRisky,
+          narrationPov: settings.narrationPov,
         });
 
         const finalUserMsg = `LIVE_STATE:${liveJson}${chronTxt}${loreTxt}${extraTxt}\n\nPLAYER_INPUT:\n${trimmed}\n\n${rollReminder}`;
@@ -560,7 +569,13 @@ export default function App() {
         if (shouldClearPendingRoll) {
           working.pendingRoll = null;
         }
-        const { pills, gotMessage, diedCause } = applyStateDeltas(working, parsed.state_deltas);
+        // Hard anti-auto-buy guardrail: if AI emitted a shop_offer, save activeShop and strip any negative currency1_delta / offered items_add
+        let deltasToApply = parsed.state_deltas;
+        if (parsed.shop_offer && Array.isArray(parsed.shop_offer.items) && parsed.shop_offer.items.length > 0) {
+          working.activeShop = parsed.shop_offer;
+          deltasToApply = stripShopAutoBuyDeltas(deltasToApply, parsed.shop_offer);
+        }
+        const { pills, gotMessage, diedCause } = applyStateDeltas(working, deltasToApply);
 
         if (gotMessage) {
           playSound('ping', settings.soundEnabled);
@@ -657,11 +672,46 @@ export default function App() {
     });
   }, [campaign, isBusy, persistCampaign, sendPlayerTurn, showToast]);
 
+  const handleBuyShopItem = useCallback(
+    async (itemIdx: number, zoneIdx: number) => {
+      if (!campaign || isBusy || campaign.status !== 'ALIVE') return;
+      const copy = JSON.parse(JSON.stringify(campaign)) as Campaign;
+      const res = purchaseShopItem(copy, itemIdx, zoneIdx);
+      if (!res.ok) {
+        showToast(res.error || 'Purchase could not be completed.');
+        return;
+      }
+      await persistCampaign(copy);
+      playSound('ping', settings.soundEnabled);
+      vibrate(25, settings.hapticsEnabled);
+      if (res.receiptText) showToast(res.receiptText);
+    },
+    [campaign, isBusy, persistCampaign, settings.hapticsEnabled, settings.soundEnabled, showToast]
+  );
+
+  const handleCloseShop = useCallback(() => {
+    updateActiveCampaign((draft) => {
+      draft.activeShop = null;
+    });
+  }, [updateActiveCampaign]);
+
+  const handleAskVendor = useCallback(
+    (requestText: string) => {
+      if (!campaign || isBusy) return;
+      const vendor = campaign.activeShop?.vendor || 'the vendor';
+      void sendPlayerTurn(
+        `I ask ${vendor} if they have: ${requestText.trim()}. (Respond in character and quote/update shop_offer with prices WITHOUT deducting currency or adding items.)`
+      );
+    },
+    [campaign, isBusy, sendPlayerTurn]
+  );
+
   const handleLaunchCampaign = useCallback(
     async (payload: {
       mode: 'fresh' | 'import';
       name: string;
       vibeId: string;
+      scope: CampaignScope;
       concept: string;
       hook: string;
       importNotes: string;
@@ -676,15 +726,31 @@ export default function App() {
         return;
       }
       const legacyWorld = creatorState.legacy;
+      const chosenScope: CampaignScope = payload.scope || 'sandbox';
+      const scopeDef = CAMPAIGN_SCOPES[chosenScope];
+      const scopeBootstrapHint: Record<CampaignScope, string> = {
+        oneshot:
+          'CAMPAIGN SCOPE: QUICK SESSION (ONE-SHOT). Create exactly 3 tight, connected micro-zones inside one venue (distinct x 20-80, y 16-48), set storyArc.mode="oneshot" with totalChapters=3 and a sharp immediate crisis title/goal, and drop the protagonist straight into high-stakes action on Turn 1.',
+        mission:
+          'CAMPAIGN SCOPE: MEDIUM MISSION (3-STAGE OP). Create 4-5 connected locations (1 safe staging hub + 3-4 target venue zones with distinct x 15-85, y 12-50), set storyArc.mode="mission", currentChapter=1, totalChapters=3, chapterTitle="Stage 1: Brief Prep & Approach", and open at the staging hub with a clear contract and 3 distinct approaches.',
+        linear:
+          'CAMPAIGN SCOPE: LINEAR STORY (6-CHAPTER ARC). Create 6 sequential chapter locations (distinct x 15-85, y 12-50), set storyArc.mode="linear", currentChapter=1, totalChapters=6, plus a vivid Chapter 1 chapterTitle and chapterGoal leading toward a recurring rival/finale.',
+        sandbox:
+          'CAMPAIGN SCOPE: PERSISTENT OPEN WORLD (SANDBOX). Create 6 interconnected open districts (distinct x 15-85, y 12-50), set storyArc.mode="sandbox", and open in the safe hub with open-ended Day 1 hooks.',
+      };
       setIsBusy(true);
       try {
         let userPrompt = '';
+        const povPhrase =
+          settings.narrationPov === 'second'
+            ? 'SECOND-PERSON ("you"/"your")'
+            : `THIRD-PERSON (${payload.name}, he/she/they — never "you" outside NPC dialogue)`;
         if (payload.mode === 'fresh') {
           const vibe = VIBE_CHIPS.find((v) => v.id === payload.vibeId) || VIBE_CHIPS[4];
           const legacyNote = buildLegacyBootstrapNote(payload.name, legacyWorld);
-          userPrompt = `Bootstrap a brand-new Level 1 / starting-tier campaign strictly following the RULES and WORLD files.\nCharacter Name: ${payload.name}\nArchetype: ${vibe.label} (${vibe.desc})\nConcept: ${payload.concept || 'Fit the world organically'}\nStarting Hook Preference: ${payload.hook || 'Pick the most exciting Day 1 hook from the World Guide'}${legacyNote}\nEnsure 6 locations with distinct x (15-85) and y (12-50) map coordinates, 6 core skills following the rules, starting inventory, 3-5 NPCs, and a vivid SECOND-PERSON opening scene.`;
+          userPrompt = `Bootstrap a brand-new Level 1 / starting-tier campaign strictly following the RULES and WORLD files.\nCharacter Name: ${payload.name}\nArchetype: ${vibe.label} (${vibe.desc})\nCampaign Scope: ${scopeDef.label} (${scopeDef.badge})\nConcept: ${payload.concept || 'Fit the world organically'}\nStarting Hook Preference: ${payload.hook || 'Pick the most exciting opening hook from the World Guide'}${legacyNote}\n${scopeBootstrapHint[chosenScope]}\nEnsure 6 core skills following the rules, starting inventory, starting abilities/spells/perks from the rules, 3-5 NPCs, and a vivid ${povPhrase} opening scene.`;
         } else {
-          userPrompt = `Convert these prior tabletop campaign notes into a clean active campaign JSON state matching the RULES and WORLD files. Preserve exact character stats, gear, money, NPCs, and current situation, and write a brief SECOND-PERSON recap opening scene ready for the player's next move.\n\nPRIOR NOTES:\n${payload.importNotes}`;
+          userPrompt = `Convert these prior tabletop campaign notes into a clean active campaign JSON state matching the RULES and WORLD files. Preserve exact character stats, gear, abilities/spells, money, NPCs, and current situation, set storyArc.mode="${chosenScope}", and write a brief ${povPhrase} recap opening scene ready for the player's next move.\n\nPRIOR NOTES:\n${payload.importNotes}`;
         }
 
         const sourceRulesMd = legacyWorld?.rulesMd?.trim()
@@ -702,7 +768,7 @@ export default function App() {
           parsedGuide.hudConfig
         ).rulesMd;
 
-        const sysPrompt = `You are a tabletop RPG campaign initializer. ${BOOTSTRAP_JSON_CONTRACT}\n\nWORLD CURRENCY & HUD GUIDE: Primary currency is ${parsedGuide.hudConfig.currency1Label} (${parsedGuide.hudConfig.currency1Symbol}), Secondary currency is ${parsedGuide.hudConfig.currency2Label} (${parsedGuide.hudConfig.currency2Symbol}), Local threat is ${parsedGuide.hudConfig.localThreatLabel}, Comms tab is ${parsedGuide.hudConfig.commsLabel}.\n\n--- RULES ---\n${trimClean(adaptedRules, 6000)}\n\n--- WORLD ---\n${trimClean(sourceWorldMd, 7000)}`;
+        const sysPrompt = `You are a tabletop RPG campaign initializer. ${BOOTSTRAP_JSON_CONTRACT}\n\nWORLD CURRENCY & HUD GUIDE: Primary currency is ${parsedGuide.hudConfig.currency1Label} (${parsedGuide.hudConfig.currency1Symbol}), Secondary currency is ${parsedGuide.hudConfig.currency2Label} (${parsedGuide.hudConfig.currency2Symbol}), Local threat is ${parsedGuide.hudConfig.localThreatLabel}, Comms tab is ${parsedGuide.hudConfig.commsLabel}, Abilities tab is ${parsedGuide.hudConfig.abilitiesLabel || 'Abilities & Spells'}.\n\n--- RULES ---\n${trimClean(adaptedRules, 6000)}\n\n--- WORLD ---\n${trimClean(sourceWorldMd, 7000)}`;
         const { rawText, usedModel } = await requestCampaignBootstrap(
           sysPrompt,
           userPrompt,
@@ -790,6 +856,23 @@ export default function App() {
             notes: String(it.notes || ''),
           }));
         }
+        if (Array.isArray(data.abilities)) {
+          camp.abilities = data.abilities
+            .map((ab: unknown) => normalizeAbilityEntry(ab))
+            .filter((ab): ab is NonNullable<typeof ab> => Boolean(ab));
+        }
+        const rawArc = data.storyArc && typeof data.storyArc === 'object'
+          ? (data.storyArc as Record<string, unknown>)
+          : {};
+        camp.storyArc = normalizeStoryArc({
+          ...rawArc,
+          mode: chosenScope,
+          totalChapters:
+            typeof rawArc.totalChapters === 'number' && rawArc.totalChapters > 0
+              ? rawArc.totalChapters
+              : scopeDef.stages || 6,
+          completed: false,
+        });
 
         if (Array.isArray(rawManifest?.map) && rawManifest.map.length > 0) {
           camp.locations = manifestToLocations(rawManifest.map, parsedGuide.genre);
@@ -904,6 +987,7 @@ export default function App() {
       creatorState,
       isBusy,
       persistCampaign,
+      settings.narrationPov,
       settings.rulesMd,
       settings.selectedModel,
       settings.worldMd,
@@ -1002,17 +1086,17 @@ export default function App() {
 
   const handleUpdateActiveCampaignFiles = useCallback(
     (patch: { rulesMd?: string; worldMd?: string }) => {
-      if (!activeSlotId) return;
+      if (!activeSlotId || !settings.godMode) return;
       updateActiveCampaign((draft) => {
         if (typeof patch.rulesMd === 'string') draft.rulesMd = patch.rulesMd;
         if (typeof patch.worldMd === 'string') draft.worldMd = patch.worldMd;
       });
     },
-    [activeSlotId, updateActiveCampaign]
+    [activeSlotId, settings.godMode, updateActiveCampaign]
   );
 
   const handleGenerateWorldAndRules = useCallback(
-    async (pitch: string, tone: string) => {
+    async (pitch: string, tone: string, scope: CampaignScope = 'sandbox') => {
       if (!hasApiKey()) {
         setApiKeySaved(false);
         setApiKeyPromptOpen(true);
@@ -1020,7 +1104,7 @@ export default function App() {
       }
       setIsForgingWorld(true);
       try {
-        const { systemInstruction, userPrompt } = buildWorldForgePrompt(pitch, tone);
+        const { systemInstruction, userPrompt } = buildWorldForgePrompt(pitch, tone, scope);
         const { rawText } = await requestWorldAndRulesForge(
           systemInstruction,
           userPrompt,
@@ -1028,7 +1112,7 @@ export default function App() {
         );
         const { rulesMd, worldMd, worldTitle } = parseWorldForgeOutput(rawText);
         updateSettings({ rulesMd, worldMd, allowSessionTheme: true });
-        showToast(`Forged "${worldTitle}" — ready to launch a new character!`);
+        showToast(`Forged "${worldTitle}" (${CAMPAIGN_SCOPES[scope].badge}) — ready to launch!`);
       } finally {
         setIsForgingWorld(false);
       }
@@ -1038,6 +1122,10 @@ export default function App() {
 
   const handleSyncWorldToActive = useCallback(
     (worldMdOverride?: string, rulesMdOverride?: string) => {
+      if (activeSlotId && !settings.godMode) {
+        showToast('Unlock God Mode in Sheet or Settings to modify an active campaign world.');
+        return;
+      }
       const md = worldMdOverride ?? settings.worldMd;
       const baseRules = rulesMdOverride ?? settings.rulesMd;
       const parsed = parseWorldGuideLocations(md, baseRules);
@@ -1143,7 +1231,7 @@ export default function App() {
         `Synced ${parsed.worldName}: ${parsed.locations.length || 'existing'} regions · ${parsed.hudConfig.currency1Label} (${parsed.hudConfig.currency1Symbol})`
       );
     },
-    [activeSlotId, settings.rulesMd, settings.worldMd, showToast, updateActiveCampaign, updateSettings]
+    [activeSlotId, settings.godMode, settings.rulesMd, settings.worldMd, showToast, updateActiveCampaign, updateSettings]
   );
 
   const handleResetAllSaves = useCallback(async () => {
@@ -1181,6 +1269,12 @@ export default function App() {
         <GearView
           campaign={campaign}
           godMode={settings.godMode}
+          activeSubtab={gearSubtab}
+          onSubtabChange={setGearSubtab}
+          onTriggerAbility={(abilityName) => {
+            setMobileTab('play');
+            setPrefillInput({ text: `I use ${abilityName} — `, seq: Date.now() });
+          }}
           onUpdateCampaign={updateActiveCampaign}
           onToast={showToast}
         />
@@ -1405,6 +1499,9 @@ export default function App() {
                   lastFailedRef.current = null;
                 }}
                 onSendTurn={(txt, opts) => void sendPlayerTurn(txt, opts)}
+                onBuyShopItem={(idx, zoneIdx) => void handleBuyShopItem(idx, zoneIdx)}
+                onCloseShop={handleCloseShop}
+                onAskVendor={handleAskVendor}
                 onCancelGen={() => abortRef.current?.abort()}
                 onUndo={() => {
                   setConfirmState({
@@ -1430,6 +1527,20 @@ export default function App() {
                   setMobileTab('map');
                   setCompanionTab('map');
                 }}
+                onOpenCodex={() => {
+                  setGearSubtab(3);
+                  setCompanionTab('gear');
+                  setMobileTab('gear');
+                }}
+                onContinueSandbox={() => {
+                  updateActiveCampaign((draft) => {
+                    draft.storyArc.mode = 'sandbox';
+                    draft.storyArc.completed = false;
+                  });
+                  showToast('Continuing in Persistent Open World — roam freely!');
+                }}
+                onOpenRoster={() => setRosterOpen(true)}
+                prefillInput={prefillInput}
                 onOpenCreator={() => setCreatorState({ open: true, slotId: 1, legacy: null })}
                 onPlaySound={(type) => playSound(type, settings.soundEnabled)}
                 onVibrate={(p) => vibrate(p, settings.hapticsEnabled)}
@@ -1702,10 +1813,11 @@ export default function App() {
       />
 
       <QuickStatModal
-        field={quickStatField}
+        field={settings.godMode ? quickStatField : null}
         campaign={campaign}
         onClose={() => setQuickStatField(null)}
         onSave={(field, val) => {
+          if (!settings.godMode) return;
           updateActiveCampaign((draft) => {
             draft.character[field] = val;
           });

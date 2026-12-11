@@ -2,10 +2,47 @@ import {
   CURRENT_SCHEMA_VERSION,
   type AppSettings,
   type Campaign,
+  type CampaignScope,
   type GeminiModelId,
   type GmStyleKey,
   type ThemePalette,
 } from './types';
+
+export interface CampaignScopeDef {
+  label: string;
+  badge: string;
+  desc: string;
+  stages: number;
+}
+
+export const CAMPAIGN_SCOPES: Record<CampaignScope, CampaignScopeDef> = {
+  oneshot: {
+    label: 'Quick Session',
+    badge: 'ONE-SHOT',
+    desc: '15-30 min tight encounter (3 micro-zones, instant action, decisive ending)',
+    stages: 3,
+  },
+  mission: {
+    label: 'Medium Mission',
+    badge: 'MISSION',
+    desc: '1-2 hr self-contained op (Prep -> Execution -> Extraction, 4-5 zones)',
+    stages: 3,
+  },
+  linear: {
+    label: 'Linear Story',
+    badge: 'STORY ARC',
+    desc: '6-chapter narrative campaign with sequential milestones and finale',
+    stages: 6,
+  },
+  sandbox: {
+    label: 'Persistent World',
+    badge: 'OPEN WORLD',
+    desc: 'Endless living sandbox with open travel, factions, and permadeath legacy',
+    stages: 0,
+  },
+};
+
+export const CAMPAIGN_SCOPE_ORDER: CampaignScope[] = ['oneshot', 'mission', 'linear', 'sandbox'];
 
 export const MODEL_OPTIONS: Array<{
   id: GeminiModelId;
@@ -38,12 +75,13 @@ A fast, classic D&D-inspired dungeon delving ruleset built for exploration, trap
 - Local Threat (0-5): Danger — Noise, wandering monsters, and alertness in the current dungeon area.
 - Major Threat (0-5): Doom — Rising boss or dungeon-wide curse awareness.
 - Comms Tab: Journal — Letters, guild notices, rumors, and NPC contacts.
+- Abilities Tab: Abilities & Spells — Learned spells, combat maneuvers, runes, and scout tricks.
 - 3 Storage Zones: Equipped | Backpack | Camp / Vault.
 
 ## 2. Transparent d100 Skill Checks
 Roll-Under Percentile (1d100). Before any risky or uncertain action, state Base Skill %, Modifiers, and Target % (clamped 5% to 95%) via the Roll Lock.
 - Advantage / Clever Plan: +20% | Good Gear: +10% | Standard: +0% | Difficult: -20% | Hard: -40%.
-- Outcomes: Crit Success (01-05 or <= Target/10), Clean Success (<= Target), Success with a Cost (+1 to +20: achieve your main goal with a sharp complication, cost, or twist), Hard Failure (+21+: threat escalates), Crit Fumble (96-100: dramatic reversal).
+- Outcomes: Crit Success (01-05 or <= Target/10), Clean Success (<= Target), Success with a Cost / Costly Hit in combat (+1 to +15: achieve your goal with a sharp complication or enemy retaliation), Hard Failure (+16+: enemy intent lands or threat escalates), Crit Fumble (96-100: dramatic reversal).
 
 ## 3. Character Creation (Level 1 Adventurer)
 6 Core Skills start at 25%, distribute 100 points (max 65%): Melee & Brawn, Ranged & Reflex, Arcana & Magic, Stealth & Traps, Survival & Perception, Persuasion & Guile.
@@ -53,8 +91,8 @@ Starting Kit (Level 1 Delver): 25 Gold (gp), 0 XP, class weapon & light/medium a
 Track lighting, cover, exits, and monster tactics.
 Harm: 0 OK, 1 Scuffed (clears on short rest), 2 Wounded (-15%, healed by potion/magic/long rest), 3 Critical (-35%, needs urgent healing), 4 Down.
 
-## 5. GM Directives
-Always narrate in SECOND PERSON ("you", "your"). Never control the player's thoughts, speech, or actions. Fail forward—never stall on a dead end.`;
+## 5. Genre Flavor & Directives
+Reward creative dungeon tactics, torchlight management, and clever use of tools or spells. Fail forward—never stall on a dead end.`;
 
 export const DEFAULT_WORLD_MD = `# WORLD GUIDE: BRINDLEFORD & THE SUNKEN KEEP
 A classic frontier fantasy borderland where a stone-walled village sits half a day's march from a treasure-filled ruined fortress sinking into the forest hills.
@@ -314,6 +352,7 @@ export function defaultSettings(): AppSettings {
     godMode: false,
     showActionTray: true,
     moodLighting: 'auto',
+    narrationPov: 'third',
     rulesMd: DEFAULT_RULES_MD,
     worldMd: DEFAULT_WORLD_MD,
   };
@@ -342,6 +381,7 @@ export function createStarterCampaign(slotId = 1): Campaign {
       localThreatLabel: 'Danger',
       majorThreatLabel: 'Doom',
       commsLabel: 'Journal',
+      abilitiesLabel: 'Abilities & Spells',
       zones: ['Equipped', 'Backpack', 'Camp / Vault'],
     },
     character: {
@@ -443,6 +483,46 @@ export function createStarterCampaign(slotId = 1): Campaign {
         notes: 'Stashed at Old Stonebridge Camp.',
       },
     ],
+    abilities: [
+      {
+        id: 'ab_flash_chalk',
+        name: 'Surveyor’s Chalk & Sightline',
+        category: 'Scout Talent',
+        cost: 'Passive',
+        effect: '+10% when spotting ambushes, secret doors, or mapping dungeon shortcuts.',
+        uses: null,
+        maxUses: null,
+        notes: 'Trained during frontier survey expeditions.',
+      },
+      {
+        id: 'ab_flare_spark',
+        name: 'Ember-Flint Flash',
+        category: 'Trick',
+        cost: '1 Charge',
+        effect: 'Blinds nearby foes in dark corridors for one beat (+15% to strike, parry, or slip away).',
+        uses: 2,
+        maxUses: 2,
+        notes: 'Recharges after resting or refilling flint powder.',
+      },
+      {
+        id: 'ab_iron_nerve',
+        name: 'Measured Riposte',
+        category: 'Maneuver',
+        cost: '1 Charge',
+        effect: 'Turn an enemy’s telegraphed lunge into a clean counter-slash (+15% Melee & Brawn).',
+        uses: 1,
+        maxUses: 1,
+        notes: 'Recharges on short rest.',
+      },
+    ],
+    storyArc: {
+      mode: 'sandbox',
+      currentChapter: 1,
+      totalChapters: 6,
+      chapterTitle: '',
+      chapterGoal: '',
+      completed: false,
+    },
     locations: [
       {
         id: 'brindleford',
@@ -643,7 +723,8 @@ export function createStarterCampaign(slotId = 1): Campaign {
       'Set out straight down Whisperwood Trail toward the Keep',
     ],
     recentTransactions: [],
-    combat: { active: false, range: '', cover: '', environment: '', enemies: [] },
+    combat: { active: false, range: '', cover: '', playerCover: 'Exposed', environment: '', enemies: [] },
+    activeShop: null,
     pendingRoll: null,
     chat: [
       {

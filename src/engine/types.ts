@@ -56,7 +56,30 @@ export interface HudConfig {
   localThreatLabel: string;
   majorThreatLabel: string;
   commsLabel: string;
+  abilitiesLabel?: string;
   zones: [string, string, string];
+}
+
+export interface AbilityEntry {
+  id: string;
+  name: string;
+  category: string;
+  cost: string;
+  effect: string;
+  uses: number | null;
+  maxUses: number | null;
+  notes?: string;
+}
+
+export type CampaignScope = 'oneshot' | 'mission' | 'linear' | 'sandbox';
+
+export interface StoryArcState {
+  mode: CampaignScope;
+  currentChapter: number;
+  totalChapters: number;
+  chapterTitle: string;
+  chapterGoal: string;
+  completed?: boolean;
 }
 
 export interface SkillEntry {
@@ -197,16 +220,40 @@ export interface TransactionRecord {
   after: number;
 }
 
+export type ShopItemType = 'item' | 'ammo' | 'heal' | 'service';
+
+export interface ShopItem {
+  name: string;
+  price: number;
+  type: ShopItemType;
+  zoneIdx?: number;
+  qty?: number;
+  ammo?: number | null;
+  maxAmmo?: number | null;
+  notes?: string;
+  purchased?: boolean;
+}
+
+export interface ShopOffer {
+  vendor: string;
+  subtitle?: string;
+  items: ShopItem[];
+}
+
 export interface CombatEnemy {
   name: string;
+  hp?: number;
+  maxHp?: number;
   status: string;
   distance: string;
+  intent?: string;
 }
 
 export interface CombatState {
   active: boolean;
   range: string;
   cover: string;
+  playerCover?: string;
   environment: string;
   enemies: CombatEnemy[];
 }
@@ -218,6 +265,8 @@ export interface RollModifier {
 
 export interface PendingRoll {
   skill: string;
+  dice?: string;
+  mode?: 'under' | 'oracle';
   base_pct: number;
   modifiers: RollModifier[];
   target_pct: number;
@@ -284,6 +333,8 @@ export interface Campaign {
   character: CharacterSheet;
   clock: GameClock;
   inventory: InventoryItem[];
+  abilities: AbilityEntry[];
+  storyArc: StoryArcState;
   locations: LocationNode[];
   npcs: NpcRecord[];
   messages: CommsMessage[];
@@ -296,6 +347,7 @@ export interface Campaign {
   suggestedChoices: string[];
   recentTransactions: TransactionRecord[];
   combat: CombatState;
+  activeShop: ShopOffer | null;
   pendingRoll: PendingRoll | null;
   chat: ChatMessage[];
   undoStack: Omit<Campaign, 'undoStack'>[];
@@ -369,6 +421,26 @@ export interface StateDeltas {
     elevationFt?: number;
   }>;
   combat?: Partial<CombatState>;
+  abilities_upsert?: Array<{
+    name: string;
+    category?: string;
+    cost?: string;
+    effect?: string;
+    uses?: number | null;
+    maxUses?: number | null;
+    uses_delta?: number;
+    notes?: string;
+  }>;
+  abilities_remove?: string[];
+  abilities_reset_uses?: boolean;
+  story_arc?: {
+    mode?: CampaignScope | 'open';
+    currentChapter?: number;
+    totalChapters?: number;
+    chapterTitle?: string;
+    chapterGoal?: string;
+    completed?: boolean;
+  };
   scene?: {
     present_npcs?: string[];
     objective?: string;
@@ -397,11 +469,13 @@ export type MoodLightingKey =
 
 export type GmStyleKey = 'cinematic' | 'gritty' | 'rich';
 export type ThinkingDepth = 'LOW' | 'MEDIUM' | 'HIGH';
+export type NarrationPov = 'third' | 'second';
 
 export interface AppSettings {
   schemaVersion?: number;
   selectedModel: GeminiModelId;
   gmStyle: GmStyleKey;
+  narrationPov: NarrationPov;
   thinkingDepth: ThinkingDepth;
   autoHighCombat: boolean;
   compactMode: boolean;
@@ -422,4 +496,5 @@ export interface ParsedTurnOutput {
   pending_roll: PendingRoll | null;
   choices: string[];
   state_deltas: StateDeltas | null;
+  shop_offer?: ShopOffer | null;
 }

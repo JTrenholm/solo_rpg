@@ -165,6 +165,7 @@ export function inferHudConfigForGenre(genre: WorldGenre): HudConfig {
         localThreatLabel: 'Heat',
         majorThreatLabel: 'Corp Alert',
         commsLabel: 'Comms',
+        abilitiesLabel: 'Cyberware & Perks',
         zones: ['Cyber / Gear', 'Stash Pack', 'Safehouse'],
       };
     case 'scifi':
@@ -176,6 +177,7 @@ export function inferHudConfigForGenre(genre: WorldGenre): HudConfig {
         localThreatLabel: 'Alert',
         majorThreatLabel: 'Sector Threat',
         commsLabel: 'Subspace',
+        abilitiesLabel: 'Tech & Perks',
         zones: ['Loadout', 'Utility Pack', 'Ship Cargo'],
       };
     case 'noir':
@@ -187,6 +189,7 @@ export function inferHudConfigForGenre(genre: WorldGenre): HudConfig {
         localThreatLabel: 'Heat',
         majorThreatLabel: 'Syndicate',
         commsLabel: 'Casebook',
+        abilitiesLabel: 'Talents & Tricks',
         zones: ['On Person', 'Coat / Kit', 'Office Safe'],
       };
     case 'wasteland':
@@ -198,6 +201,7 @@ export function inferHudConfigForGenre(genre: WorldGenre): HudConfig {
         localThreatLabel: 'Danger',
         majorThreatLabel: 'Storm',
         commsLabel: 'Radio',
+        abilitiesLabel: 'Perks & Jury-Rigs',
         zones: ['Worn', 'Rucksack', 'Rig / Stash'],
       };
     case 'maritime':
@@ -209,6 +213,7 @@ export function inferHudConfigForGenre(genre: WorldGenre): HudConfig {
         localThreatLabel: 'Peril',
         majorThreatLabel: 'Armada',
         commsLabel: 'Logbook',
+        abilitiesLabel: 'Knacks & Gambits',
         zones: ['On Deck', 'Satchel', 'Ship Hold'],
       };
     default:
@@ -220,6 +225,7 @@ export function inferHudConfigForGenre(genre: WorldGenre): HudConfig {
         localThreatLabel: 'Danger',
         majorThreatLabel: 'Doom',
         commsLabel: 'Journal',
+        abilitiesLabel: 'Abilities & Spells',
         zones: ['Equipped', 'Backpack', 'Camp / Vault'],
       };
   }
@@ -304,6 +310,14 @@ export function extractCustomHudConfig(
     const commsLine = src.match(/(?:^|\n)\s*[-*]?\s*(?:comms|journal)\s*(?:tab)?\s*:\s*([A-Za-z][A-Za-z0-9\s/-]{1,18})/i);
     if (commsLine) {
       hud.commsLabel = commsLine[1].split(/[—–(-]/)[0].trim().slice(0, 16);
+    }
+
+    const abilitiesLine = src.match(
+      /(?:^|\n)\s*[-*]?\s*(?:abilities|abilitiesLabel|codex|spells)\s*(?:tab|label)?\s*:\s*([A-Za-z][A-Za-z0-9\s&/-]{1,28})/i
+    );
+    if (abilitiesLine) {
+      const parsedAb = abilitiesLine[1].split(/[—–(-]/)[0].trim().slice(0, 26);
+      if (parsedAb) hud.abilitiesLabel = parsedAb;
     }
 
     const zonesLine = src.match(/(?:^|\n)\s*[-*]?\s*(?:3\s*)?(?:storage\s*)?zones\s*:\s*([^\n]+)/i);
@@ -446,23 +460,17 @@ ${spec.subtitle}
 - Local Threat (0-5): ${hud.localThreatLabel} — Immediate alertness, pursuit, or local danger.
 - Major Threat (0-5): ${hud.majorThreatLabel} — Escalating world-level pressure or faction crisis.
 - Comms Tab: ${hud.commsLabel} — Messages, contacts, world feed, and auto-chronicle.
+- Abilities Tab: ${hud.abilitiesLabel || 'Abilities & Spells'} — World-specific spells, runes, perks, schematics, or maneuvers.
 - 3 Storage Zones: ${hud.zones.join(' | ')}.
 
-## 2. Transparent d100 Skill Checks
-Roll-Under Percentile (1d100). Before any risky or uncertain action, state Base Skill %, Modifiers, and Target % (clamped 5% to 95%) via the Roll Lock.
-- Advantage / Clever Plan: +20% | Good Gear: +10% | Standard: +0% | Difficult: -20% | Hard: -40%.
-- Outcomes: Crit Success (01-05 or <= Target/10), Clean Success (<= Target), Success with a Cost (+1 to +20: achieve your main goal with a sharp complication, cost, or twist), Hard Failure (+21+: threat escalates), Crit Fumble (96-100: dramatic reversal).
-
-## 3. Character Creation (Tier 1)
+## 2. Character Creation (Tier 1)
 6 Core Skills start at 25%, distribute 100 points (max 65%): ${spec.skills}.
 ${spec.kit}
 
-## 4. Tactical Combat & 4-Tier Harm
+## 3. Setting Flavor & Directives
 Track lighting, cover, exits, and enemy tactics. Always price goods and rewards strictly in ${c1Fmt}.
 ${spec.harmHeal}
-
-## 5. GM Directives
-Always narrate in SECOND PERSON ("you", "your"). Never control the player's thoughts, speech, or actions. Fail forward—never stall on a dead end.`;
+Follow the engine's active POV, zero-puppeteering, and Roll Lock laws. Fail forward—never stall on a dead end.`;
 }
 
 export function adaptRulesIfAutoManaged(

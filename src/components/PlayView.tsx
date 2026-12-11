@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   ChevronDown,
   ChevronRight,
   Dices,
@@ -16,12 +17,23 @@ import {
   ShieldAlert,
   Sparkles,
   Square,
+  Store,
   Sun,
+  Swords,
+  Trophy,
   Undo2,
+  Users,
+  X,
   Zap,
 } from 'lucide-react';
 import type { PlayErrorInfo } from '../engine/gmClient';
-import { buildResolvedRollPrompt, resolveD100Roll, rollDiceExpr } from '../engine/rpgEngine';
+import {
+  buildResolvedRollPrompt,
+  formatMoney,
+  isShopItemRepeatable,
+  resolveD100Roll,
+  rollDiceExpr,
+} from '../engine/rpgEngine';
 import type { Campaign, DisplayRoll } from '../engine/types';
 import type { ActiveMoodInfo } from '../engine/worldAtmosphere';
 import { MarkdownText } from './MarkdownText';
@@ -49,11 +61,18 @@ interface Props {
     text: string,
     opts?: { isRoll?: boolean; displayRoll?: DisplayRoll; clearPendingRoll?: boolean }
   ) => void;
+  onBuyShopItem: (idx: number, zoneIdx: number) => void;
+  onCloseShop: () => void;
+  onAskVendor: (requestText: string) => void;
   onCancelGen: () => void;
   onUndo: () => void;
   onReroll: () => void;
   onCancelLockedRoll: () => void;
   onOpenMap: () => void;
+  onOpenCodex?: () => void;
+  onContinueSandbox?: () => void;
+  onOpenRoster?: () => void;
+  prefillInput?: { text: string; seq: number } | null;
   onOpenCreator: () => void;
   onPlaySound: (type: 'dice' | 'crit' | 'fail' | 'ping') => void;
   onVibrate: (pattern: number | number[]) => void;
@@ -76,11 +95,18 @@ export const PlayView: React.FC<Props> = ({
   onSwitchModelAndRetry,
   onDismissError,
   onSendTurn,
+  onBuyShopItem,
+  onCloseShop,
+  onAskVendor,
   onCancelGen,
   onUndo,
   onReroll,
   onCancelLockedRoll,
   onOpenMap,
+  onOpenCodex,
+  onContinueSandbox,
+  onOpenRoster,
+  prefillInput,
   onOpenCreator,
   onPlaySound,
   onVibrate,
@@ -95,11 +121,15 @@ export const PlayView: React.FC<Props> = ({
   const [lastTrayDetail, setLastTrayDetail] = useState<string | null>(null);
 
   const [combatExpanded, setCombatExpanded] = useState(true);
+  const [shopExpanded, setShopExpanded] = useState(true);
+  const [shopZones, setShopZones] = useState<Record<number, number>>({});
+  const [vendorQuery, setVendorQuery] = useState('');
   const [lockRolling, setLockRolling] = useState(false);
   const [lockRollReq, setLockRollReq] = useState<VirtualDiceRollRequest | null>(null);
   const [lockPendingVerdict, setLockPendingVerdict] = useState<{
     verdict: DisplayRoll;
     stakes: string;
+    combatActive: boolean;
   } | null>(null);
   const [lockSettledVerdict, setLockSettledVerdict] = useState<DisplayRoll | null>(null);
 
@@ -108,6 +138,32 @@ export const PlayView: React.FC<Props> = ({
   const chatEndRef = useRef<HTMLDivElement>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Reset per-item zone overrides and re-expand storefront when vendor offer changes
+  const activeShopSig = campaign?.activeShop
+    ? `${campaign.activeShop.vendor}:${campaign.activeShop.items.map((i) => i.name).join('|')}`
+    : '';
+  useEffect(() => {
+    setShopZones({});
+    if (activeShopSig) setShopExpanded(true);
+  }, [activeShopSig]);
+
+  // Fill and focus #player-input when Use / Cast is triggered from the Abilities tracker
+  useEffect(() => {
+    if (!prefillInput?.text) return;
+    setInputVal(prefillInput.text);
+    const id = window.setTimeout(() => {
+      const ta = textareaRef.current;
+      if (ta) {
+        ta.focus();
+        const end = prefillInput.text.length;
+        ta.setSelectionRange(end, end);
+        ta.style.height = 'auto';
+        ta.style.height = `${Math.min(ta.scrollHeight, 120)}px`;
+      }
+    }, 30);
+    return () => window.clearTimeout(id);
+  }, [prefillInput]);
 
   // Clean up any pending roll timer on unmount or when switching campaign slots
   useEffect(() => {
@@ -134,7 +190,7 @@ export const PlayView: React.FC<Props> = ({
     if (!el) return;
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 220;
     if (nearBottom || !streamingText) {
-      chatEndRef.current?.scrollIntoView({ behavior: streamingText ? 'auto' : 'smooth' });
+      el.scrollTo({ top: el.scrollHeight, behavior: streamingText ? 'auto' : 'smooth' });
     }
   }, [campaign?.chat.length, streamingText, isBusy]);
 
@@ -229,11 +285,12 @@ export const PlayView: React.FC<Props> = ({
     const roll = Math.floor(Math.random() * 100) + 1;
     const tens = roll === 100 ? '00' : String(Math.floor(roll / 10) * 10).padStart(2, '0');
     const ones = roll === 100 ? '0' : String(roll % 10);
-    const verdict = resolveD100Roll(pr.skill, pr.target_pct, roll);
+    const combatActive = Boolean(campaign.combat?.active);
+    const verdict = resolveD100Roll(pr.skill, pr.target_pct, roll, { combatActive });
     const tone: VirtualDiceSpec['accentTone'] =
       verdict.tone === 'success' ? 'success' : verdict.tone === 'danger' ? 'danger' : 'primary';
 
-    setLockPendingVerdict({ verdict, stakes: pr.stakes });
+    setLockPendingVerdict({ verdict, stakes: pr.stakes, combatActive });
     const reqId = ++rollSeqRef.current;
     setLockRollReq({
       id: reqId,
@@ -247,7 +304,7 @@ export const PlayView: React.FC<Props> = ({
 
   const handleLockRollSettled = () => {
     if (!lockPendingVerdict) return;
-    const { verdict, stakes } = lockPendingVerdict;
+    const { verdict, stakes, combatActive } = lockPendingVerdict;
     setLockSettledVerdict(verdict);
     if (verdict.tone === 'success') {
       onPlaySound('crit');
@@ -264,7 +321,7 @@ export const PlayView: React.FC<Props> = ({
       setLockRollReq(null);
       setLockPendingVerdict(null);
       setLockSettledVerdict(null);
-      const prompt = buildResolvedRollPrompt(verdict, stakes);
+      const prompt = buildResolvedRollPrompt(verdict, stakes, { combatActive });
       onSendTurn(prompt, { isRoll: true, displayRoll: verdict, clearPendingRoll: true });
     }, 620);
   };
@@ -284,6 +341,7 @@ export const PlayView: React.FC<Props> = ({
     <div className="flex flex-col flex-1 min-h-0 min-w-0 w-full">
       {/* Live Scene Strip (always visible so Mood Lighting & Map controls remain accessible) */}
       <div
+        id="scene-strip"
         data-testid="live-scene-strip"
         className="w-full min-w-0 flex items-center justify-between gap-2 px-3 sm:px-4 py-1.5 bg-[var(--surface-alt)] border-b border-[var(--border)] shrink-0 overflow-hidden"
       >
@@ -292,6 +350,27 @@ export const PlayView: React.FC<Props> = ({
           onClick={onOpenMap}
           className="flex items-center gap-1.5 min-w-0 flex-1 text-xs text-left hover:text-[var(--accent)] transition-colors cursor-pointer overflow-hidden py-0.5"
         >
+          {campaign.storyArc && campaign.storyArc.mode !== 'sandbox' && (
+            <span
+              data-testid="chapter-arc-badge"
+              title={
+                campaign.storyArc.chapterTitle
+                  ? `${campaign.storyArc.chapterTitle}${campaign.storyArc.chapterGoal ? ` — ${campaign.storyArc.chapterGoal}` : ''}`
+                  : campaign.storyArc.mode === 'oneshot'
+                    ? 'Quick Session (One-Shot)'
+                    : campaign.storyArc.mode === 'mission'
+                      ? `Medium Mission · Stage ${campaign.storyArc.currentChapter}/${campaign.storyArc.totalChapters || 3}`
+                      : `Linear Story · Chapter ${campaign.storyArc.currentChapter}/${campaign.storyArc.totalChapters || 6}`
+              }
+              className="font-mono-tab text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-[var(--accent)]/15 border border-[var(--accent)]/50 text-[var(--accent)] whitespace-nowrap shrink-0"
+            >
+              {campaign.storyArc.mode === 'oneshot'
+                ? 'ONE-SHOT'
+                : campaign.storyArc.mode === 'mission'
+                  ? `STAGE ${campaign.storyArc.currentChapter}/${campaign.storyArc.totalChapters || 3}`
+                  : `CH ${campaign.storyArc.currentChapter}/${campaign.storyArc.totalChapters || 6}`}
+            </span>
+          )}
           <MapPin className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" aria-hidden="true" />
           <span className="font-semibold text-[var(--text)] whitespace-nowrap shrink-0">
             {displayLoc?.name || campaign.worldName}
@@ -332,37 +411,123 @@ export const PlayView: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Tactical Combat Banner */}
+      {/* Upgraded Tactical Combat Banner */}
       {campaign.combat?.active && (
-        <div className="bg-[var(--danger)]/12 border-b border-[var(--danger)]/40 px-4 py-2 text-xs shrink-0">
+        <div
+          id="tactical-banner"
+          data-testid="tactical-banner"
+          className="bg-[var(--danger)]/10 border-b border-[var(--danger)]/45 px-3 sm:px-4 py-2 text-xs shrink-0"
+        >
           <button
             type="button"
             onClick={() => setCombatExpanded((prev) => !prev)}
-            className="w-full flex items-center justify-between font-semibold text-[var(--text)] cursor-pointer"
+            className="w-full flex items-center justify-between gap-2 font-semibold text-[var(--text)] cursor-pointer text-left"
             aria-expanded={combatExpanded}
           >
-            <span className="inline-flex items-center gap-2">
-              <ShieldAlert className="w-4 h-4 text-[var(--danger)]" aria-hidden="true" />
-              <span>
-                Combat Active · {campaign.combat.enemies.length} hostile(s) · Range: {campaign.combat.range || 'Close'}
+            <span className="inline-flex items-center gap-1.5 flex-wrap min-w-0">
+              <Swords className="w-3.5 h-3.5 text-[var(--danger)] shrink-0" aria-hidden="true" />
+              <span className="text-[var(--danger)] tracking-wide uppercase font-bold text-[11px]">
+                COMBAT
+              </span>
+              <span className="text-[var(--muted)]" aria-hidden="true">·</span>
+              <span className="text-[var(--text)]">
+                Cover:{' '}
+                <strong
+                  className={
+                    /exposed/i.test(campaign.combat.playerCover || campaign.combat.cover || 'Exposed')
+                      ? 'text-[var(--danger)]'
+                      : /hard|hidden|flank/i.test(campaign.combat.playerCover || campaign.combat.cover || '')
+                        ? 'text-[var(--success)]'
+                        : 'text-[var(--accent)]'
+                  }
+                >
+                  {campaign.combat.playerCover || campaign.combat.cover || 'Exposed'}
+                </strong>
+              </span>
+              <span className="text-[var(--muted)]" aria-hidden="true">·</span>
+              <span className="text-[var(--text)]">
+                Range: <strong className="font-mono-tab">{campaign.combat.range || 'Close'}</strong>
               </span>
             </span>
-            {combatExpanded ? <ChevronDown className="w-4 h-4 text-[var(--muted)]" /> : <ChevronRight className="w-4 h-4 text-[var(--muted)]" />}
+            {combatExpanded ? (
+              <ChevronDown className="w-4 h-4 text-[var(--muted)] shrink-0" aria-hidden="true" />
+            ) : (
+              <ChevronRight className="w-4 h-4 text-[var(--muted)] shrink-0" aria-hidden="true" />
+            )}
           </button>
+
           {combatExpanded && (
-            <div className="mt-2 space-y-1 text-[var(--muted)]">
-              <div>
-                Cover: <span className="text-[var(--text)]">{campaign.combat.cover || 'None'}</span>
-                <span className="mx-2" aria-hidden="true">·</span>
-                Environment: <span className="text-[var(--text)]">{campaign.combat.environment || 'Standard'}</span>
-              </div>
+            <div className="mt-2 space-y-1.5">
+              {campaign.combat.environment && (
+                <div className="text-[11px] text-[var(--muted)]">
+                  Field: <span className="text-[var(--text)]">{campaign.combat.environment}</span>
+                </div>
+              )}
               {campaign.combat.enemies.length > 0 && (
-                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[var(--text)]">
-                  {campaign.combat.enemies.map((e, idx) => (
-                    <span key={idx} className="text-[var(--danger)] font-medium">
-                      {e.name} ({e.status || 'Active'}, {e.distance || 'Near'})
-                    </span>
-                  ))}
+                <div className="space-y-1" data-testid="tactical-enemy-list">
+                  {campaign.combat.enemies.map((enemy, idx) => {
+                    const maxHp = Math.max(1, enemy.maxHp ?? 2);
+                    const isDown =
+                      (enemy.hp !== undefined && enemy.hp <= 0) ||
+                      /^(down|dead|defeated|slain|surrendered|fled|escaped)$/i.test(enemy.status || '');
+                    const curHp = isDown ? 0 : Math.min(maxHp, Math.max(0, enemy.hp ?? maxHp));
+                    return (
+                      <div
+                        key={idx}
+                        data-testid={`combat-enemy-${idx}`}
+                        className={`flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1 rounded-lg px-2.5 py-1.5 border ${
+                          isDown
+                            ? 'bg-[var(--surface)]/55 border-[var(--border)]/60 opacity-65'
+                            : 'bg-[var(--surface)]/90 border-[var(--danger)]/35'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                          <span
+                            className={`font-semibold ${
+                              isDown ? 'line-through text-[var(--muted)]' : 'text-[var(--text)]'
+                            }`}
+                          >
+                            {enemy.name}
+                          </span>
+                          {isDown ? (
+                            <span className="font-mono-tab text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-[var(--surface-alt)] text-[var(--muted)] border border-[var(--border)]">
+                              DOWN
+                            </span>
+                          ) : (
+                            <span
+                              className="inline-flex items-center gap-1.5 font-mono-tab text-[11px]"
+                              aria-label={`${curHp} of ${maxHp} HP`}
+                            >
+                              <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+                                {Array.from({ length: maxHp }).map((_, pipIdx) => (
+                                  <span
+                                    key={pipIdx}
+                                    className={`inline-block w-2 h-2 rounded-[2px] border ${
+                                      pipIdx < curHp
+                                        ? 'bg-[var(--danger)] border-[var(--danger)]'
+                                        : 'bg-transparent border-[var(--muted)]/60'
+                                    }`}
+                                  />
+                                ))}
+                              </span>
+                              <span className="text-[var(--text)] font-semibold">
+                                {curHp}/{maxHp} HP
+                              </span>
+                            </span>
+                          )}
+                          <span className="text-[11px] text-[var(--muted)]">
+                            {enemy.distance || 'Close'}
+                          </span>
+                        </div>
+                        {!isDown && enemy.intent && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded bg-[var(--danger)]/15 border border-[var(--danger)]/35 text-[var(--text)]">
+                            <ArrowRight className="w-3 h-3 text-[var(--danger)] shrink-0" aria-hidden="true" />
+                            <span>{enemy.intent}</span>
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -655,9 +820,240 @@ export const PlayView: React.FC<Props> = ({
         </div>
       )}
 
+      {/* Interactive Button Storefront (#shop-card) */}
+      {campaign.activeShop && campaign.activeShop.items.length > 0 && campaign.status === 'ALIVE' && (
+        <section
+          id="shop-card"
+          data-testid="shop-card"
+          aria-label={`Storefront: ${campaign.activeShop.vendor}`}
+          className="mx-3 sm:mx-4 mb-2 rounded-2xl bg-[var(--surface-alt)] border border-[var(--accent-2)]/70 shadow-lg shrink-0 overflow-hidden"
+        >
+          <div className="px-3.5 py-2.5 bg-[var(--surface)]/90 border-b border-[var(--border)] flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setShopExpanded((prev) => !prev)}
+              aria-expanded={shopExpanded}
+              className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+            >
+              <Store className="w-4 h-4 text-[var(--accent-2)] shrink-0" aria-hidden="true" />
+              <div className="min-w-0">
+                <div className="font-display text-sm font-semibold text-[var(--text)] truncate">
+                  {campaign.activeShop.vendor}
+                </div>
+                {campaign.activeShop.subtitle && (
+                  <div className="text-[11px] text-[var(--muted)] truncate">
+                    {campaign.activeShop.subtitle}
+                  </div>
+                )}
+              </div>
+              {shopExpanded ? (
+                <ChevronDown className="w-4 h-4 text-[var(--muted)] shrink-0" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-[var(--muted)] shrink-0" aria-hidden="true" />
+              )}
+            </button>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <div
+                data-testid="shop-balance"
+                className="font-mono-tab text-xs font-bold text-[var(--accent)] px-2 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] whitespace-nowrap"
+              >
+                {formatMoney(campaign.character.currency1, campaign.hudConfig.currency1Symbol)}
+              </div>
+              <button
+                type="button"
+                data-testid="shop-close-btn"
+                onClick={onCloseShop}
+                aria-label="Close shop"
+                className="min-h-[32px] px-2.5 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold text-[var(--muted)] hover:text-[var(--text)] hover:border-[var(--accent-2)] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Close</span>
+              </button>
+            </div>
+          </div>
+
+          {shopExpanded && (
+            <>
+              <div className="max-h-[195px] overflow-y-auto divide-y divide-[var(--border)]/70 px-3.5">
+                {campaign.activeShop.items.map((item, idx) => {
+                  const repeatable = isShopItemRepeatable(item);
+                  const alreadyBought = Boolean(item.purchased) && !repeatable;
+                  const canAfford = campaign.character.currency1 >= item.price;
+                  const priceLabel = formatMoney(item.price, campaign.hudConfig.currency1Symbol);
+                  const selectedZone = shopZones[idx] ?? item.zoneIdx ?? 1;
+                  const typeLabel = item.type.toUpperCase();
+                  const badgeTone =
+                    item.type === 'heal'
+                      ? 'text-[var(--success)] border-[var(--success)]/40 bg-[var(--success)]/10'
+                      : item.type === 'ammo'
+                        ? 'text-[var(--accent)] border-[var(--accent)]/40 bg-[var(--accent)]/10'
+                        : item.type === 'service'
+                          ? 'text-[var(--accent-2)] border-[var(--accent-2)]/40 bg-[var(--accent-2)]/10'
+                          : 'text-[var(--muted)] border-[var(--border)] bg-[var(--bg)]';
+
+                  return (
+                    <div
+                      key={`${item.name}-${idx}`}
+                      data-testid={`shop-item-${idx}`}
+                      className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-semibold text-[var(--text)]">
+                            {item.name}
+                            {(item.qty ?? 1) > 1 ? ` ×${item.qty}` : ''}
+                          </span>
+                          <span
+                            className={`text-[10px] font-mono-tab font-bold px-1.5 py-0.5 rounded border ${badgeTone}`}
+                          >
+                            {typeLabel}
+                          </span>
+                        </div>
+                        {item.notes && (
+                          <p className="m-0 text-[11px] text-[var(--muted)] leading-snug break-words">
+                            {item.notes}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
+                        {item.type === 'item' && !alreadyBought && (
+                          <select
+                            aria-label={`Storage zone for ${item.name}`}
+                            data-testid={`shop-zone-${idx}`}
+                            value={selectedZone}
+                            onChange={(e) =>
+                              setShopZones((prev) => ({
+                                ...prev,
+                                [idx]: Number(e.target.value),
+                              }))
+                            }
+                            className="min-h-[34px] max-w-[140px] px-2 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-[11px] text-[var(--text)] focus:outline-none focus:border-[var(--accent-2)] cursor-pointer"
+                          >
+                            {campaign.hudConfig.zones.map((zLabel, zIdx) => (
+                              <option key={zIdx} value={zIdx}>
+                                {zLabel}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+
+                        <button
+                          type="button"
+                          data-testid={`shop-buy-${idx}`}
+                          disabled={alreadyBought || !canAfford || isBusy}
+                          onClick={() => onBuyShopItem(idx, selectedZone)}
+                          className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold font-mono-tab inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
+                            alreadyBought
+                              ? 'bg-[var(--success)]/15 border border-[var(--success)]/45 text-[var(--success)] cursor-default'
+                              : canAfford
+                                ? 'bg-[var(--accent-2)] text-[#0b0d11] hover:opacity-90 cursor-pointer'
+                                : 'bg-[var(--surface)] border border-[var(--border)] text-[var(--muted)] opacity-60 cursor-not-allowed'
+                          }`}
+                        >
+                          {alreadyBought ? (
+                            <span>Bought ✓</span>
+                          ) : (
+                            <span>Buy ({priceLabel})</span>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const q = vendorQuery.trim();
+                  if (!q || isBusy) return;
+                  setVendorQuery('');
+                  onAskVendor(q);
+                }}
+                className="px-3.5 py-2 bg-[var(--surface)]/80 border-t border-[var(--border)] flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  data-testid="shop-ask-input"
+                  value={vendorQuery}
+                  onChange={(e) => setVendorQuery(e.target.value)}
+                  disabled={isBusy}
+                  aria-label="Ask vendor for other items"
+                  placeholder="Ask for something else, e.g. long-range suppressed rifle..."
+                  className="flex-1 min-w-0 min-h-[34px] px-2.5 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] placeholder:text-[var(--muted)] focus:outline-none focus:border-[var(--accent-2)]"
+                />
+                <button
+                  type="submit"
+                  data-testid="shop-ask-btn"
+                  disabled={!vendorQuery.trim() || isBusy}
+                  className="min-h-[34px] px-3 rounded-lg bg-[var(--surface-alt)] border border-[var(--accent-2)]/60 text-xs font-semibold text-[var(--text)] hover:border-[var(--accent-2)] disabled:opacity-45 cursor-pointer whitespace-nowrap"
+                >
+                  Ask Vendor
+                </button>
+              </form>
+            </>
+          )}
+        </section>
+      )}
+
+      {/* Celebratory Campaign Completion Banner with Open-World Handoff */}
+      {campaign.storyArc?.completed && campaign.status === 'ALIVE' && (
+        <div className="px-3 sm:px-4 py-2 border-t border-[var(--border)] bg-[var(--bg)] shrink-0">
+          <div
+            data-testid="campaign-completed-banner"
+            role="region"
+            aria-label="Campaign Completed"
+            className="rounded-2xl bg-[var(--success)]/12 border border-[var(--success)]/55 px-3.5 py-2.5 sm:px-4 sm:py-3 space-y-2.5"
+          >
+            <div className="flex items-start gap-2.5">
+              <Trophy className="w-5 h-5 text-[var(--success)] shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="min-w-0 space-y-0.5">
+                <div className="font-display text-sm font-semibold text-[var(--text)]">
+                  {campaign.storyArc.mode === 'oneshot'
+                    ? 'One-Shot Complete!'
+                    : campaign.storyArc.mode === 'mission'
+                      ? 'Mission Accomplished!'
+                      : 'Story Arc Complete!'}
+                </div>
+                <p className="m-0 text-xs text-[var(--muted)] leading-relaxed">
+                  {campaign.character.name} saw this {campaign.storyArc.mode === 'oneshot' ? 'encounter' : campaign.storyArc.mode === 'mission' ? 'operation' : 'story'} through to the end. Keep playing indefinitely in Open World mode or manage your slots in the Roster.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {onContinueSandbox && (
+                <button
+                  type="button"
+                  data-testid="btn-continue-sandbox"
+                  onClick={onContinueSandbox}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-[var(--success)] text-[#0b0d11] text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Continue in Open World</span>
+                </button>
+              )}
+              {onOpenRoster && (
+                <button
+                  type="button"
+                  data-testid="btn-completed-roster"
+                  onClick={onOpenRoster}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent)] text-xs font-semibold text-[var(--text)] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Users className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+                  <span>Open Roster</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Recommended Actions Tray (collapsible; cut-off recovery button always stays accessible) */}
       {(showContinue || (showActionTray && choices.length > 0)) && (
         <div
+          id="action-chips"
           data-testid="auto-action-tray"
           className="px-3 sm:px-4 pt-2 pb-1.5 bg-[var(--surface)] border-t border-[var(--border)] space-y-1.5 shrink-0 min-w-0 w-full"
         >
@@ -792,6 +1188,19 @@ export const PlayView: React.FC<Props> = ({
               <Dices className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Dice</span>
             </button>
+            {onOpenCodex && (
+              <button
+                id="btn-open-codex"
+                type="button"
+                data-testid="btn-open-codex"
+                onClick={onOpenCodex}
+                title={`Open ${campaign.hudConfig.abilitiesLabel || 'Abilities & Spells'}`}
+                className="inline-flex items-center gap-1 min-h-[34px] px-2 sm:px-2.5 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] hover:border-[var(--accent-2)] cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[var(--accent-2)]" aria-hidden="true" />
+                <span>{(campaign.hudConfig.abilitiesLabel || 'Abilities').split(' ')[0]}</span>
+              </button>
+            )}
             <button
               type="button"
               disabled={isBusy || campaign.status === 'DEAD' || campaign.undoStack.length === 0}
@@ -828,7 +1237,10 @@ export const PlayView: React.FC<Props> = ({
               ) : (
                 <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
               )}
-              <span>{showActionTray ? 'Hide Actions' : 'Show Actions'}</span>
+              <span className="sm:hidden">Actions</span>
+              <span className="hidden sm:inline">
+                {showActionTray ? 'Hide Actions' : 'Show Actions'}
+              </span>
               {!showActionTray && choices.length > 0 && (
                 <span className="font-mono-tab text-[10px] text-[var(--accent)]">
                   ({choices.length})
@@ -853,6 +1265,7 @@ export const PlayView: React.FC<Props> = ({
 
         <div className="flex items-end gap-2">
           <textarea
+            id="player-input"
             ref={textareaRef}
             rows={1}
             value={inputVal}

@@ -8,19 +8,26 @@ import {
   BOOTSTRAP_JSON_CONTRACT,
   buildCompactStateSnapshot,
   buildEmptyCampaign,
+  buildHardcodedEngineLaws,
   buildLegacyBootstrapNote,
   buildResolvedRollPrompt,
+  buildScopePacingDirective,
   buildStaticSystemPrompt,
   buildTurnRollReminder,
   buildWorldForgePrompt,
+  CAMPAIGN_SCOPES,
+  detectDefaultScopeFromWorldMd,
   detectRiskyPlayerAction,
   ensureCampaignFields,
   extractStreamingProse,
   formatMoney,
+  isShopItemRepeatable,
   normalizeOpeningScene,
+  normalizeStoryArc,
   parseGameplayOutput,
   parseWorldForgeOutput,
   PROSE_STATE_CONTRACT,
+  purchaseShopItem,
   resetTransientCampaignState,
   resolveD100Roll,
   resolvePendingRollFromSheet,
@@ -28,6 +35,7 @@ import {
   sanitizeBootstrappedCharacter,
   sanitizeNarrativeProse,
   selectRelevantLore,
+  stripShopAutoBuyDeltas,
   WORLD_FORGE_TONES,
 } from './rpgEngine';
 import { buildTopoAtlas, computeShortestHops } from './topoMap';
@@ -35,6 +43,7 @@ import type { Campaign, LocationNode } from './types';
 import {
   adaptRulesIfAutoManaged,
   ensureWcagThemePalette,
+  extractCustomHudConfig,
   inferSceneMood,
   manifestToLocations,
   parseWorldGuideLocations,
@@ -360,13 +369,15 @@ test('rollDiceExpr handles adversarial & malformed inputs safely without throwin
   assert.equal(std.rolls.length, 3);
   assert.ok(std.total >= 5 && std.total <= 20);
 
-  // d100 verdict boundaries
+  // d100 verdict boundaries (+15 band; combat vs non-combat)
   assert.equal(resolveD100Roll('Stealth', 50, 1).outcome, 'CRITICAL SUCCESS');
   assert.equal(resolveD100Roll('Stealth', 50, 50).outcome, 'CLEAN SUCCESS');
   assert.equal(resolveD100Roll('Stealth', 50, 55).outcome, 'SUCCESS WITH A COST');
-  assert.equal(resolveD100Roll('Stealth', 50, 70).outcome, 'SUCCESS WITH A COST');
-  assert.equal(resolveD100Roll('Stealth', 50, 70).tone, 'warn');
-  assert.equal(resolveD100Roll('Stealth', 50, 71).outcome, 'HARD FAILURE');
+  assert.equal(resolveD100Roll('Stealth', 50, 65).outcome, 'SUCCESS WITH A COST');
+  assert.equal(resolveD100Roll('Stealth', 50, 65).tone, 'warn');
+  assert.equal(resolveD100Roll('Melee', 50, 65, { combatActive: true }).outcome, 'COSTLY HIT (TRADE BLOWS)');
+  assert.equal(resolveD100Roll('Melee', 50, 65, { combatActive: true }).tone, 'warn');
+  assert.equal(resolveD100Roll('Stealth', 50, 66).outcome, 'HARD FAILURE');
   assert.equal(resolveD100Roll('Stealth', 50, 96).outcome, 'CRITICAL FUMBLE');
   assert.equal(resolveD100Roll('Stealth', 85, 96).outcome, 'CRITICAL FUMBLE');
 });
@@ -711,7 +722,7 @@ test('GM_STYLES and buildStaticSystemPrompt enforce strict player agency and zer
   assert.ok(sysPrompt.includes('FILL SPACE WITH THE WORLD, NOT THE PLAYER:'));
   assert.ok(sysPrompt.includes('EXAMPLE OF WHAT NOT TO DO:'));
   assert.ok(sysPrompt.includes('EXAMPLE OF CORRECT RESPONSE:'));
-  assert.ok(sysPrompt.includes('3. MANDATORY ROLL LOCK (FREEZE BEFORE IMPACT):'));
+  assert.ok(sysPrompt.includes('3. MANDATORY ROLL LOCK (FREEZE BEFORE IMPACT)'));
   assert.ok(sysPrompt.includes('FREEZE BEFORE OUTCOME:'));
   assert.ok(sysPrompt.includes('ONE CHECK AT A TIME:'));
   assert.ok(sysPrompt.includes('COMBAT STATE:'));
@@ -760,11 +771,15 @@ test('AI World & Rules Forge prompt builder and JSON parser validate structure c
     'Gritty & Grounded'
   );
   assert.ok(systemInstruction.includes('{"rulesMd": "...", "worldMd": "..."}'));
-  assert.ok(systemInstruction.includes('## 1. App HUD & Storage Configuration'));
-  assert.ok(systemInstruction.includes('## 2. Transparent d100 Skill Checks'));
-  assert.ok(systemInstruction.includes('## 3. Character Creation'));
-  assert.ok(systemInstruction.includes('## 4. Tactical Combat & 4-Tier Harm'));
-  assert.ok(systemInstruction.includes('## 5. GM Directives'));
+  assert.ok(systemInstruction.includes('Do NOT include generic POV instructions'));
+  assert.ok(systemInstruction.includes('## 1. HUD Config'));
+  assert.ok(systemInstruction.includes('Abilities Tab:'));
+  assert.ok(systemInstruction.includes('## 2. 6 Core Skills'));
+  assert.ok(systemInstruction.includes('starting at 40%, distribute 100 points (max 80%)'));
+  assert.ok(systemInstruction.includes('## 3. World-Specific Magic, Tech, or Abilities System'));
+  assert.ok(systemInstruction.includes('3 concrete Starting Abilities'));
+  assert.ok(systemInstruction.includes('## 4. Starting Kit'));
+  assert.ok(systemInstruction.includes('## 5. Custom Progression Rules'));
   assert.ok(systemInstruction.includes('[id: <snake_case_id>]'));
   assert.ok(systemInstruction.includes('Connects:'));
   assert.ok(systemInstruction.includes('## Notable NPCs'));
@@ -772,7 +787,7 @@ test('AI World & Rules Forge prompt builder and JSON parser validate structure c
   assert.ok(userPrompt.includes('Gritty 1920s gaslamp crime city'));
   assert.ok(userPrompt.includes('Gritty & Grounded'));
 
-  const sampleRules = `# GASLAMP SYNDICATE RULES\n## 1. App HUD & Storage Configuration\n- Currency 1: Crowns (Cr) — bribes and blades.\n- Currency 2: Renown (RN) — syndicate standing.\n- Local Threat (0-5): Heat — patrol vigilance.\n- Major Threat (0-5): Crackdown — marshal sweep.\n- Comms Tab: Wire — telegrams & tips.\n- 3 Storage Zones: Coat | Satchel | Safehouse.`;
+  const sampleRules = `# GASLAMP SYNDICATE RULES\n## 1. HUD Config\n- Currency 1: Crowns (Cr) — bribes and blades.\n- Currency 2: Renown (RN) — syndicate standing.\n- Local Threat (0-5): Heat — patrol vigilance.\n- Major Threat (0-5): Crackdown — marshal sweep.\n- Comms Tab: Wire — telegrams & tips.\n- Abilities Tab: Schemes & Gadgets — street tricks and clockwork toys.\n- 3 Storage Zones: Coat | Satchel | Safehouse.`;
   const sampleWorld = `# WORLD GUIDE: BLACKWELL CANAL 1924\nGaslamp fog coils over brick wharves and syndicate counting houses.\nPalette: Amber gaslamp glow, wet slate, tarnished brass.\n## Six Locations\n1. Soot Wharf [id: soot_wharf] (Safe Hub, Threat 0/5, Dockers): Lantern Pub, Pawn Cage. Connects: canal_locks, brass_ward.\n2. Canal Locks [id: canal_locks] (Transit, Threat 1/5, Bargemen): Lockhouse, Smuggler Pier. Connects: soot_wharf, brass_ward.`;
 
   const parsed = parseWorldForgeOutput(
@@ -782,9 +797,10 @@ test('AI World & Rules Forge prompt builder and JSON parser validate structure c
   assert.ok(parsed.rulesMd.includes('Crowns (Cr)'));
   assert.ok(parsed.worldMd.includes('[id: soot_wharf]'));
 
-  // Parsed output feeds cleanly into parseWorldGuideLocations for map/currency adaptation
+  // Parsed output feeds cleanly into parseWorldGuideLocations for map/currency/abilitiesLabel adaptation
   const guide = parseWorldGuideLocations(parsed.worldMd, parsed.rulesMd);
   assert.equal(guide.hudConfig.currency1Symbol, 'Cr');
+  assert.equal(guide.hudConfig.abilitiesLabel, 'Schemes & Gadgets');
   assert.ok(guide.locations.length >= 2);
 
   assert.throws(() => parseWorldForgeOutput('{"rulesMd":"too short","worldMd":""}'));
@@ -877,7 +893,7 @@ test('Decision-First PROSE_STATE_CONTRACT and extractStreamingProse prevent tag 
   assert.ok(PROSE_STATE_CONTRACT.includes('<<<ROLL>>>'));
   assert.ok(PROSE_STATE_CONTRACT.includes('<<<PROSE>>>'));
   assert.ok(PROSE_STATE_CONTRACT.includes('<<<NARRATE>>>'));
-  assert.ok(PROSE_STATE_CONTRACT.includes('NEVER deduct ammo, inflict harm'));
+  assert.ok(PROSE_STATE_CONTRACT.includes('NEVER deduct ammo, spend ability uses, inflict harm'));
 
   // Partial opening tags (< 13 chars starting with <) must never flash
   for (const partial of ['<', '<<<', '<<<ROL', '<<<NARRA', '<<<NARRATE>>']) {
@@ -1042,7 +1058,15 @@ test('legacy world continuity keeps new hero chronicle clean, creates single thi
   // Personal chronicle & transient state must be completely clean
   assert.deepEqual(newCamp.chronicle, []);
   assert.equal(newCamp.lastCompressedTurn, 0);
-  assert.deepEqual(newCamp.combat, { active: false, range: '', cover: '', environment: '', enemies: [] });
+  assert.deepEqual(newCamp.combat, {
+    active: false,
+    range: '',
+    cover: '',
+    playerCover: 'Exposed',
+    environment: '',
+    enemies: [],
+  });
+  assert.equal(newCamp.activeShop, null);
   assert.equal(newCamp.pendingRoll, null);
   assert.deepEqual(newCamp.recentTransactions, []);
 
@@ -1073,7 +1097,15 @@ test('legacy world continuity keeps new hero chronicle clean, creates single thi
 
   const freshCamp = createStarterCampaign(2);
   resetTransientCampaignState(freshCamp);
-  assert.deepEqual(freshCamp.combat, { active: false, range: '', cover: '', environment: '', enemies: [] });
+  assert.deepEqual(freshCamp.combat, {
+    active: false,
+    range: '',
+    cover: '',
+    playerCover: 'Exposed',
+    environment: '',
+    enemies: [],
+  });
+  assert.equal(freshCamp.activeShop, null);
   assert.equal(freshCamp.pendingRoll, null);
   assert.deepEqual(freshCamp.recentTransactions, []);
   const freshSys = buildStaticSystemPrompt(freshCamp, defaultSettings());
@@ -1082,7 +1114,7 @@ test('legacy world continuity keeps new hero chronicle clean, creates single thi
 
 test('fair tabletop roll tuning: SUCCESS WITH A COST prompt, unmatched skill base 45, and tightened RISKY_VERB_RE', () => {
   // 1. Roll prompt explicitly instructs GM not to make SUCCESS WITH A COST whiff
-  const swc = resolveD100Roll('Lockpicking', 50, 70);
+  const swc = resolveD100Roll('Lockpicking', 50, 65);
   assert.equal(swc.outcome, 'SUCCESS WITH A COST');
   assert.equal(swc.tone, 'warn');
   const rollPrompt = buildResolvedRollPrompt(swc, 'Open the vault before patrol arrives');
@@ -1131,6 +1163,406 @@ test('fair tabletop roll tuning: SUCCESS WITH A COST prompt, unmatched skill bas
     assert.equal(detectRiskyPlayerAction(risky, false), true, `Risky action must trigger detector: ${risky}`);
   }
 });
+
+test('Storefront anti-auto-buy guardrail strips negative currency/offered items and purchaseShopItem handles item/ammo/heal/service', () => {
+  const aiTurnWithAutoBuy = `<<<NARRATE>>>
+Hector wipes grease off his hands and lays out his bench stock under the bare bulb.
+<<<STATE>>>{"choices":["Browse gear","Ask about rifles","Leave garage"],"pending_roll":null,"shop_offer":{"vendor":"Hector 'Sparks' Bell","subtitle":"Tinker's Alley Garage","items":[{"name":"Hush-Baffle Suppressor","price":120,"type":"item","zoneIdx":1,"qty":1,"ammo":null,"maxAmmo":null,"notes":"Silences .38 revolver (+15% stealth shots)"},{"name":".38 Ammo Box","price":40,"type":"ammo","qty":1,"notes":"Refills .38 revolver"},{"name":"Stitch-Up & Tonic","price":180,"type":"heal","notes":"Clears Wounded and active injuries"},{"name":"Dockyard Passcode","price":50,"type":"service","notes":"Bypasses harbor sentry gate"}]},"state_deltas":{"currency1_delta":-120,"currency1_reason":"Bought suppressor","items_add":[{"name":"Hush-Baffle Suppressor","zoneIdx":1,"qty":1},{"name":"Free Grease Rag","zoneIdx":1,"qty":1}]}}<<<END>>>`;
+
+  const parsed = parseGameplayOutput(aiTurnWithAutoBuy);
+  assert.ok(parsed.shop_offer);
+  assert.equal(parsed.shop_offer.vendor, "Hector 'Sparks' Bell");
+  assert.equal(parsed.shop_offer.items.length, 4);
+
+  // Anti-auto-buy lock stripped -120 currency1_delta and the offered suppressor, while keeping unrelated Free Grease Rag!
+  assert.equal(parsed.state_deltas?.currency1_delta, undefined);
+  assert.equal(parsed.state_deltas?.items_add?.length, 1);
+  assert.equal(parsed.state_deltas?.items_add?.[0].name, 'Free Grease Rag');
+
+  // Defense-in-depth stripShopAutoBuyDeltas direct check
+  const directStripped = stripShopAutoBuyDeltas(
+    { currency1_delta: -80, items_add: [{ name: 'Hush-Baffle Suppressor' }] },
+    parsed.shop_offer
+  );
+  assert.equal(directStripped?.currency1_delta, undefined);
+  assert.equal(directStripped?.items_add, undefined);
+
+  // Instant JS purchases via purchaseShopItem
+  const camp = createStarterCampaign(1);
+  camp.hudConfig.currency1Label = 'Dollars';
+  camp.hudConfig.currency1Symbol = '$';
+  camp.hudConfig.zones = ['Coat & Holster', 'Tool Satchel', 'Workshop Stash'];
+  camp.character.currency1 = 360;
+  camp.character.harmTier = 2;
+  camp.character.injuries = [{ id: 'inj1', name: 'Graze Wound', tier: 2, penaltyPct: -15 }];
+  camp.inventory = [
+    {
+      id: 'w1',
+      name: '.38 Revolver',
+      zoneIdx: 0,
+      concealed: false,
+      qty: 1,
+      ammo: 2,
+      maxAmmo: 6,
+      condition: 'Good',
+      hot: false,
+      notes: '',
+    },
+  ];
+  camp.activeShop = parsed.shop_offer;
+
+  // 1) Buy non-repeatable item into chosen zone 0 (Coat & Holster)
+  const r1 = purchaseShopItem(camp, 0, 0);
+  assert.equal(r1.ok, true);
+  assert.equal(camp.character.currency1, 240);
+  assert.equal(camp.activeShop.items[0].purchased, true);
+  assert.equal(isShopItemRepeatable(camp.activeShop.items[0]), false);
+  assert.ok(camp.inventory.some((i) => i.name === 'Hush-Baffle Suppressor' && i.zoneIdx === 0));
+  assert.ok(camp.chat[camp.chat.length - 1].role === 'system');
+  assert.ok(camp.chat[camp.chat.length - 1].text.includes("Bought Hush-Baffle Suppressor from Hector 'Sparks' Bell (-$120)"));
+
+  // Double-buying a non-repeatable item is rejected
+  const r1Dup = purchaseShopItem(camp, 0, 0);
+  assert.equal(r1Dup.ok, false);
+  assert.equal(camp.character.currency1, 240);
+
+  // 2) Buy ammo -> refills matching .38 Revolver to 6/6 and stays repeatable
+  const r2 = purchaseShopItem(camp, 1, 1);
+  assert.equal(r2.ok, true);
+  assert.equal(camp.character.currency1, 200);
+  assert.equal(camp.inventory[0].ammo, 6);
+  assert.equal(camp.activeShop.items[1].purchased, false);
+
+  // 3) Buy heal -> clears harmTier=0 & injuries=[]
+  const r3 = purchaseShopItem(camp, 2, 1);
+  assert.equal(r3.ok, true);
+  assert.equal(camp.character.currency1, 20);
+  assert.equal(camp.character.harmTier, 0);
+  assert.deepEqual(camp.character.injuries, []);
+
+  // 4) Unaffordable service ($50 > $20) is rejected cleanly
+  const r4Fail = purchaseShopItem(camp, 3, 1);
+  assert.equal(r4Fail.ok, false);
+  assert.equal(camp.character.currency1, 20);
+
+  // 5) LIVE_STATE exposes recent_purchases so GM knows what was bought
+  const snap = buildCompactStateSnapshot(camp, false) as { recent_purchases?: string[] };
+  assert.ok(Array.isArray(snap.recent_purchases));
+  assert.ok(snap.recent_purchases!.some((p) => p.includes('Hush-Baffle Suppressor')));
+});
+
+test('Tactical combat overhaul tracks enemy HP, playerCover, intents, combat roll bands, and system directives', () => {
+  const camp = createStarterCampaign(1);
+  applyStateDeltas(camp, {
+    combat: {
+      active: true,
+      range: 'Medium',
+      playerCover: 'Light Cover',
+      environment: 'Rain-slicked warehouse floor',
+      enemies: [
+        {
+          name: 'Syndicate Enforcer',
+          hp: 3,
+          maxHp: 3,
+          status: 'Fresh',
+          distance: 'Medium',
+          intent: 'Aiming shotgun at doorway',
+        },
+        {
+          name: 'Lookout Thug',
+          hp: 2,
+          maxHp: 2,
+          status: 'Fresh',
+          distance: 'Close',
+          intent: 'Rushing with knife',
+        },
+      ],
+    },
+  });
+
+  assert.equal(camp.combat.active, true);
+  assert.equal(camp.combat.playerCover, 'Light Cover');
+  assert.equal(camp.combat.enemies[0].hp, 3);
+  assert.equal(camp.combat.enemies[0].maxHp, 3);
+  assert.equal(camp.combat.enemies[0].intent, 'Aiming shotgun at doorway');
+
+  // Partial update preserves maxHp and updates damaged HP + Down status
+  applyStateDeltas(camp, {
+    combat: {
+      active: true,
+      range: 'Close',
+      playerCover: 'Hard Cover',
+      enemies: [
+        {
+          name: 'Syndicate Enforcer',
+          hp: 1,
+          status: 'Wounded',
+          distance: 'Medium',
+          intent: 'Reloading behind crate',
+        },
+        {
+          name: 'Lookout Thug',
+          status: 'Down',
+          distance: 'Close',
+        },
+      ],
+    },
+  });
+  assert.equal(camp.combat.playerCover, 'Hard Cover');
+  assert.equal(camp.combat.enemies[0].hp, 1);
+  assert.equal(camp.combat.enemies[0].maxHp, 3);
+  assert.equal(camp.combat.enemies[0].intent, 'Reloading behind crate');
+  assert.equal(camp.combat.enemies[1].hp, 0);
+  assert.equal(camp.combat.enemies[1].status, 'Down');
+
+  // Combat roll prompt includes explicit COSTLY HIT retaliation instruction
+  const tradeBlows = resolveD100Roll('Ranged & Reflex', 55, 68, { combatActive: true });
+  assert.equal(tradeBlows.outcome, 'COSTLY HIT (TRADE BLOWS)');
+  assert.equal(tradeBlows.tone, 'warn');
+  const combatPrompt = buildResolvedRollPrompt(tradeBlows, 'Drop the enforcer before he fires', {
+    combatActive: true,
+  });
+  assert.ok(combatPrompt.includes('COSTLY HIT (TRADE BLOWS)'));
+  assert.ok(combatPrompt.includes('Do NOT protect the player from consequences'));
+
+  // System prompt enforces NO AUTO-BUYING and TACTICAL COMBAT DOCTRINE
+  const sys = buildStaticSystemPrompt(camp, defaultSettings());
+  assert.ok(sys.includes('NO AUTO-BUYING'));
+  assert.ok(sys.includes('shop_offer'));
+  assert.ok(sys.includes('NO PLOT ARMOR, MORTAL ENEMIES'));
+  assert.ok(sys.includes('TELEGRAPH EVERY THREAT'));
+  assert.ok(sys.includes('TACTICS WIN FIGHTS'));
+  assert.ok(sys.includes('CLEAN COMBAT END'));
+});
+
+test('dynamic abilities deltas (upsert, uses_delta clamp, remove, reset) and story_arc progression update campaign state and snapshot', () => {
+  const camp: Campaign = buildEmptyCampaign(1);
+  assert.equal(camp.hudConfig.abilitiesLabel, 'Abilities & Spells');
+  assert.equal(camp.abilities.length, 0);
+  assert.equal(camp.storyArc.mode, 'sandbox');
+
+  // 1. Learn new passive and limited-use abilities
+  const r1 = applyStateDeltas(camp, {
+    abilities_upsert: [
+      {
+        name: 'Iron Ward Rune',
+        category: 'Rune',
+        cost: '1 Charge',
+        effect: 'Absorbs one incoming hit or grants +20% to brace.',
+        uses: 2,
+        maxUses: 2,
+        notes: 'Etched into iron gauntlet',
+      },
+      {
+        name: 'Keen Ear',
+        category: 'Talent',
+        cost: 'Passive',
+        effect: '+10% spotting ambushes through walls.',
+        uses: null,
+        maxUses: null,
+      },
+    ],
+  });
+  assert.equal(camp.abilities.length, 2);
+  assert.ok(r1.pills.some((p) => p.text === '+Learned: Iron Ward Rune' && p.tone === 'pos'));
+  assert.ok(r1.pills.some((p) => p.text === '+Learned: Keen Ear' && p.tone === 'pos'));
+
+  // 2. Spend charges via uses_delta and clamp cleanly at 0
+  const r2 = applyStateDeltas(camp, {
+    abilities_upsert: [{ name: 'iron ward rune', uses_delta: -1 }],
+  });
+  assert.equal(camp.abilities[0].uses, 1);
+  assert.equal(camp.abilities[0].maxUses, 2);
+  assert.ok(r2.pills.some((p) => p.text === 'Iron Ward Rune (1/2)'));
+
+  applyStateDeltas(camp, {
+    abilities_upsert: [{ name: 'Iron Ward Rune', uses_delta: -5 }],
+  });
+  assert.equal(camp.abilities[0].uses, 0);
+
+  // 3. Recharge all limited-use abilities
+  const r3 = applyStateDeltas(camp, { abilities_reset_uses: true });
+  assert.equal(camp.abilities[0].uses, 2);
+  assert.equal(camp.abilities[1].uses, null);
+  assert.ok(r3.pills.some((p) => p.text === 'Abilities Recharged' && p.tone === 'pos'));
+
+  // 4. Remove an ability
+  const r4 = applyStateDeltas(camp, { abilities_remove: ['keen ear'] });
+  assert.equal(camp.abilities.length, 1);
+  assert.ok(r4.pills.some((p) => p.text === '-Removed: Keen Ear' && p.tone === 'neg'));
+
+  // 5. Advance linear story arc chapter
+  const r5 = applyStateDeltas(camp, {
+    story_arc: {
+      mode: 'linear',
+      currentChapter: 2,
+      totalChapters: 6,
+      chapterTitle: 'The Drowned Vault',
+      chapterGoal: 'Recover the brass astrolabe before the tide locks the gate.',
+    },
+  });
+  assert.equal(camp.storyArc.mode, 'linear');
+  assert.equal(camp.storyArc.currentChapter, 2);
+  assert.equal(camp.storyArc.chapterTitle, 'The Drowned Vault');
+  assert.ok(r5.pills.some((p) => p.text === 'Chapter 2: The Drowned Vault' && p.tone === 'pos'));
+
+  // 6. Compact state snapshot formats abilities and linear arc cleanly
+  const snap = buildCompactStateSnapshot(camp, true);
+  assert.ok(Array.isArray(snap.abilities) && snap.abilities.length === 1);
+  assert.ok(snap.abilities[0].includes('Iron Ward Rune[Rune,1 Charge,2/2]: Absorbs one incoming hit'));
+  assert.ok(snap.arc && snap.arc.mode === 'linear' && snap.arc.currentChapter === 2);
+});
+
+test('hardcoded engine laws enforce dynamic 3rd/2nd POV switching, multi-dice oracle rules, 4-tier harm, storefront, and abilities', () => {
+  const settings = defaultSettings();
+  assert.equal(settings.narrationPov, 'third');
+
+  const camp = createStarterCampaign(1);
+  const lawsThird = buildHardcodedEngineLaws(camp, { ...settings, narrationPov: 'third' });
+  assert.ok(lawsThird.includes('STRICT POV LAW — 3RD PERSON ONLY'));
+  assert.ok(lawsThird.includes('Rowan Vale'));
+  assert.ok(lawsThird.includes('NEVER use "you" or "your" in narration outside direct spoken NPC dialogue'));
+  assert.ok(lawsThird.includes('[ORACLE ROLL RESOLVED]'));
+  assert.ok(lawsThird.includes('"mode":"oracle"'));
+  assert.ok(lawsThird.includes('2 Wounded (-10%), 3 Critical (-25%), 4 Down (Permadeath)'));
+  assert.ok(lawsThird.includes('INTERACTIVE STOREFRONT LAW'));
+  assert.ok(lawsThird.includes('DYNAMIC ABILITIES & LINEAR PROGRESSION'));
+  assert.ok(lawsThird.includes('LIVE_STATE.abilities'));
+
+  const lawsSecond = buildHardcodedEngineLaws(camp, { ...settings, narrationPov: 'second' });
+  assert.ok(lawsSecond.includes('STRICT POV LAW — SECOND PERSON ONLY ("you", "your")'));
+  assert.ok(!lawsSecond.includes('STRICT POV LAW — 3RD PERSON ONLY'));
+
+  // Per-turn roll reminder also honors narrationPov
+  const remThird = buildTurnRollReminder({
+    isRoll: true,
+    isFixState: false,
+    combatActive: false,
+    looksRisky: false,
+    narrationPov: 'third',
+  });
+  const remSecond = buildTurnRollReminder({
+    isRoll: true,
+    isFixState: false,
+    combatActive: false,
+    looksRisky: false,
+    narrationPov: 'second',
+  });
+  assert.ok(remThird.includes('STRICT 3RD PERSON'));
+  assert.ok(remSecond.includes('SECOND PERSON'));
+
+  // Custom HUD config parses Abilities Tab from custom rules/world files & adapts per genre
+  const customHud = extractCustomHudConfig(
+    '# WORLD GUIDE: IRONVALE\n- Abilities Tab: Runes & Schematics — clockwork runes',
+    ''
+  );
+  assert.equal(customHud.abilitiesLabel, 'Runes & Schematics');
+  const cyberHud = extractCustomHudConfig('# WORLD GUIDE: NEON GRID 2099\nCyberpunk megacorp sprawl', '');
+  assert.equal(cyberHud.abilitiesLabel, 'Cyberware & Perks');
+
+  // Bootstrap & prose contracts expose abilities, storyArc, and abilitiesLabel
+  assert.ok(BOOTSTRAP_JSON_CONTRACT.includes('"abilitiesLabel":"Abilities & Spells"'));
+  assert.ok(BOOTSTRAP_JSON_CONTRACT.includes('"abilities":['));
+  assert.ok(BOOTSTRAP_JSON_CONTRACT.includes('"storyArc":{'));
+  assert.ok(PROSE_STATE_CONTRACT.includes('abilities_upsert'));
+  assert.ok(PROSE_STATE_CONTRACT.includes('abilities_reset_uses'));
+  assert.ok(PROSE_STATE_CONTRACT.includes('story_arc'));
+});
+
+test('4-mode Campaign Scope system (oneshot, mission, linear, sandbox), legacy migration, forge prompt, and completion banner deltas', () => {
+  // 1. Verify exact CAMPAIGN_SCOPES definitions
+  assert.equal(CAMPAIGN_SCOPES.oneshot.badge, 'ONE-SHOT');
+  assert.equal(CAMPAIGN_SCOPES.oneshot.stages, 3);
+  assert.equal(CAMPAIGN_SCOPES.mission.badge, 'MISSION');
+  assert.equal(CAMPAIGN_SCOPES.mission.stages, 3);
+  assert.equal(CAMPAIGN_SCOPES.linear.badge, 'STORY ARC');
+  assert.equal(CAMPAIGN_SCOPES.linear.stages, 6);
+  assert.equal(CAMPAIGN_SCOPES.sandbox.badge, 'OPEN WORLD');
+  assert.equal(CAMPAIGN_SCOPES.sandbox.stages, 0);
+
+  // 2. Legacy 'open' migrates cleanly to 'sandbox' via normalizeStoryArc and ensureCampaignFields
+  const migrated = normalizeStoryArc({ mode: 'open', currentChapter: 1, totalChapters: 6 } as never);
+  assert.equal(migrated.mode, 'sandbox');
+  assert.equal(migrated.completed, false);
+
+  const legacyCamp = buildEmptyCampaign(2);
+  (legacyCamp as unknown as { storyArc: { mode: string } }).storyArc = { mode: 'open' };
+  const normalizedCamp = ensureCampaignFields(legacyCamp);
+  assert.equal(normalizedCamp.storyArc.mode, 'sandbox');
+  assert.equal(normalizedCamp.storyArc.completed, false);
+
+  // 3. detectDefaultScopeFromWorldMd parses Story Mode markers accurately
+  assert.equal(detectDefaultScopeFromWorldMd('# WORLD\n- Story Mode: LINEAR — 6 chapters'), 'linear');
+  assert.equal(detectDefaultScopeFromWorldMd('# WORLD\nStory Mode: ONE-SHOT (tight heist)'), 'oneshot');
+  assert.equal(detectDefaultScopeFromWorldMd('# WORLD\nStory Mode: MISSION — extraction op'), 'mission');
+  assert.equal(detectDefaultScopeFromWorldMd('# WORLD\nOpen sandbox without header'), 'sandbox');
+
+  // 4. Scope pacing directives are tailored and injected into hardcoded engine laws
+  const settings = defaultSettings();
+  const oneshotCamp = buildEmptyCampaign(1);
+  oneshotCamp.storyArc = normalizeStoryArc({ mode: 'oneshot', currentChapter: 1, totalChapters: 3 });
+  assert.ok(buildScopePacingDirective('oneshot').includes('SCOPE — QUICK SESSION'));
+  assert.ok(buildHardcodedEngineLaws(oneshotCamp, settings).includes('SCOPE — QUICK SESSION'));
+
+  const missionCamp = buildEmptyCampaign(1);
+  missionCamp.storyArc = normalizeStoryArc({ mode: 'mission', currentChapter: 1, totalChapters: 3 });
+  assert.ok(buildHardcodedEngineLaws(missionCamp, settings).includes('SCOPE — MEDIUM MISSION'));
+
+  const linearCamp = buildEmptyCampaign(1);
+  linearCamp.storyArc = normalizeStoryArc({ mode: 'linear', currentChapter: 1, totalChapters: 6 });
+  assert.ok(buildHardcodedEngineLaws(linearCamp, settings).includes('SCOPE — LINEAR STORY'));
+
+  const sandboxCamp = buildEmptyCampaign(1);
+  assert.ok(buildHardcodedEngineLaws(sandboxCamp, settings).includes('SCOPE — PERSISTENT OPEN WORLD'));
+
+  // 5. buildWorldForgePrompt adapts cleanly to all 4 scopes
+  const forgeOneshot = buildWorldForgePrompt('Prison break in a blizzard', 'gritty', 'oneshot');
+  assert.ok(forgeOneshot.systemInstruction.includes('Story Mode: ONE-SHOT'));
+  assert.ok(forgeOneshot.systemInstruction.includes('Three Micro-Zones'));
+  assert.ok(forgeOneshot.userPrompt.includes('Quick Session'));
+
+  const forgeMission = buildWorldForgePrompt('Train heist over canyon', 'pulpy', 'mission');
+  assert.ok(forgeMission.systemInstruction.includes('Story Mode: MISSION'));
+  assert.ok(forgeMission.systemInstruction.includes('Mission Zones (4-5 Locations)'));
+  assert.ok(forgeMission.systemInstruction.includes('Three Approaches'));
+
+  const forgeLinear = buildWorldForgePrompt('Shattered crown quest', 'classic', 'linear');
+  assert.ok(forgeLinear.systemInstruction.includes('Story Mode: LINEAR'));
+  assert.ok(forgeLinear.systemInstruction.includes('Six Chapter Locations'));
+
+  const forgeSandbox = buildWorldForgePrompt('Sunken archipelago trade', 'noir', 'sandbox');
+  assert.ok(forgeSandbox.systemInstruction.includes('Story Mode: SANDBOX'));
+  assert.ok(forgeSandbox.systemInstruction.includes('Six Locations'));
+
+  // 6. applyStateDeltas updates mission stage labels and emits completion pill once
+  const rStage = applyStateDeltas(missionCamp, {
+    story_arc: {
+      mode: 'mission',
+      currentChapter: 2,
+      totalChapters: 3,
+      chapterTitle: 'Vault Breach',
+      chapterGoal: 'Crack the ledger safe before the patrol returns.',
+    },
+  });
+  assert.equal(missionCamp.storyArc.currentChapter, 2);
+  assert.ok(rStage.pills.some((p) => p.text === 'Stage 2: Vault Breach' && p.tone === 'pos'));
+
+  const rDone = applyStateDeltas(missionCamp, {
+    story_arc: {
+      currentChapter: 3,
+      completed: true,
+    },
+  });
+  assert.equal(missionCamp.storyArc.completed, true);
+  assert.ok(rDone.pills.some((p) => p.text === 'Mission Complete!' && p.tone === 'pos'));
+
+  // Compact state snapshot exposes non-sandbox arc even without chapterTitle
+  const snapOneshot = buildCompactStateSnapshot(oneshotCamp, true);
+  assert.ok(snapOneshot.arc && snapOneshot.arc.mode === 'oneshot');
+  const snapDone = buildCompactStateSnapshot(missionCamp, true);
+  assert.ok(snapDone.arc && snapDone.arc.completed === true);
+});
+
 
 
 
