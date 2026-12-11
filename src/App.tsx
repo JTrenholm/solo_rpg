@@ -43,10 +43,12 @@ import {
   type PlayErrorInfo,
 } from './engine/gmClient';
 import {
+  applyLegacyWorldToCampaign,
   applyStateDeltas,
   BOOTSTRAP_JSON_CONTRACT,
   buildCompactStateSnapshot,
   buildEmptyCampaign,
+  buildLegacyBootstrapNote,
   buildSlashCommandResponse,
   buildStaticSystemPrompt,
   buildTurnRollReminder,
@@ -63,6 +65,7 @@ import {
   packRollingHistory,
   parseGameplayOutput,
   parseWorldForgeOutput,
+  resetTransientCampaignState,
   resolvePendingRollFromSheet,
   safeParseJson,
   sanitizeBootstrappedCharacter,
@@ -672,24 +675,23 @@ export default function App() {
         showToast('Add your Gemini API key to generate a campaign.');
         return;
       }
+      const legacyWorld = creatorState.legacy;
       setIsBusy(true);
       try {
         let userPrompt = '';
         if (payload.mode === 'fresh') {
           const vibe = VIBE_CHIPS.find((v) => v.id === payload.vibeId) || VIBE_CHIPS[4];
-          const legacyNote = creatorState.legacy
-            ? `\nLEGACY CONTINUITY: This character enters the SAME world after ${creatorState.legacy.character.name} died (${creatorState.legacy.obituary?.cause || 'fallen'}). Preserve existing locations and key NPCs, and weave the prior hero's fate into world rumors.`
-            : '';
+          const legacyNote = buildLegacyBootstrapNote(payload.name, legacyWorld);
           userPrompt = `Bootstrap a brand-new Level 1 / starting-tier campaign strictly following the RULES and WORLD files.\nCharacter Name: ${payload.name}\nArchetype: ${vibe.label} (${vibe.desc})\nConcept: ${payload.concept || 'Fit the world organically'}\nStarting Hook Preference: ${payload.hook || 'Pick the most exciting Day 1 hook from the World Guide'}${legacyNote}\nEnsure 6 locations with distinct x (15-85) and y (12-50) map coordinates, 6 core skills following the rules, starting inventory, 3-5 NPCs, and a vivid SECOND-PERSON opening scene.`;
         } else {
           userPrompt = `Convert these prior tabletop campaign notes into a clean active campaign JSON state matching the RULES and WORLD files. Preserve exact character stats, gear, money, NPCs, and current situation, and write a brief SECOND-PERSON recap opening scene ready for the player's next move.\n\nPRIOR NOTES:\n${payload.importNotes}`;
         }
 
-        const sourceRulesMd = creatorState.legacy?.rulesMd?.trim()
-          ? creatorState.legacy.rulesMd
+        const sourceRulesMd = legacyWorld?.rulesMd?.trim()
+          ? legacyWorld.rulesMd
           : settings.rulesMd;
-        const sourceWorldMd = creatorState.legacy?.worldMd?.trim()
-          ? creatorState.legacy.worldMd
+        const sourceWorldMd = legacyWorld?.worldMd?.trim()
+          ? legacyWorld.worldMd
           : settings.worldMd;
 
         const parsedGuide = parseWorldGuideLocations(sourceWorldMd, sourceRulesMd);
@@ -714,13 +716,6 @@ export default function App() {
         });
         camp.rulesMd = adaptedRules;
         camp.worldMd = sourceWorldMd;
-        if (creatorState.legacy) {
-          camp.graveyard = [
-            ...(creatorState.legacy.graveyard || []),
-            ...(creatorState.legacy.obituary ? [creatorState.legacy.obituary] : []),
-          ];
-          camp.chronicle = [...(creatorState.legacy.chronicle || [])];
-        }
 
         const rawManifest =
           data.manifest && typeof data.manifest === 'object'
@@ -728,8 +723,13 @@ export default function App() {
             : null;
 
         camp.worldName = String(
-          rawManifest?.worldName || data.worldName || parsedGuide.worldName
+          rawManifest?.worldName || data.worldName || legacyWorld?.worldName || parsedGuide.worldName
         ).trim();
+
+        resetTransientCampaignState(camp);
+        if (legacyWorld) {
+          applyLegacyWorldToCampaign(camp, legacyWorld);
+        }
 
         const rawThemeObj =
           rawManifest?.theme && typeof rawManifest.theme === 'object'
@@ -879,6 +879,12 @@ export default function App() {
           deltas: [],
         });
 
+        resetTransientCampaignState(camp);
+        if (legacyWorld) {
+          // Re-verify predecessor lore & graveyard after hydration while keeping chronicle/combat/pendingRoll/tx clean
+          camp.chronicle = [];
+          camp.lastCompressedTurn = 0;
+        }
         await persistCampaign(camp);
         setActiveSlotId(camp.slotId);
         setCreatorError(null);
@@ -890,6 +896,7 @@ export default function App() {
         setCreatorError(errMsg);
         showToast(errMsg);
       } finally {
+        setCreatorState((prev) => ({ ...prev, legacy: null }));
         setIsBusy(false);
       }
     },
@@ -1576,11 +1583,11 @@ export default function App() {
         onDismissError={() => setCreatorError(null)}
         onClose={() => {
           setCreatorError(null);
-          setCreatorState((prev) => ({ ...prev, open: false }));
+          setCreatorState((prev) => ({ ...prev, open: false, legacy: null }));
         }}
         onOpenWorldForge={() => {
           setCreatorError(null);
-          setCreatorState((prev) => ({ ...prev, open: false }));
+          setCreatorState((prev) => ({ ...prev, open: false, legacy: null }));
           setSettingsTab('files');
           setSettingsOpen(true);
         }}

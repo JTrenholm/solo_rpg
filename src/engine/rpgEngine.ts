@@ -12,6 +12,7 @@ import type {
   DeltaPill,
   DisplayRoll,
   GameClock,
+  LoreEntry,
   ParsedTurnOutput,
   PendingRoll,
   RollModifier,
@@ -600,6 +601,55 @@ export function buildEmptyCampaign(
   };
 }
 
+export function buildLegacyBootstrapNote(
+  newCharacterName: string,
+  legacyWorld: Campaign | null | undefined
+): string {
+  if (!legacyWorld) return '';
+  const predName = legacyWorld.character?.name || 'the previous adventurer';
+  const cause = legacyWorld.obituary?.cause || 'killed';
+  return `\nLEGACY WORLD CONTINUITY: A BRAND-NEW protagonist (${newCharacterName}) is entering this world days after a previous operative (${predName}) died (${cause}). Start at the safe hub on a fresh morning with a clean opening scene and new objective. NEVER resume the dead character's active combat, conversation, or unfinished scene—only reference their fate as a distant rumor or past aftermath.`;
+}
+
+export function resetTransientCampaignState(camp: Campaign): void {
+  camp.chronicle = [];
+  camp.lastCompressedTurn = 0;
+  camp.combat = { active: false, range: '', cover: '', environment: '', enemies: [] };
+  camp.pendingRoll = null;
+  camp.recentTransactions = [];
+}
+
+export function applyLegacyWorldToCampaign(camp: Campaign, legacyWorld: Campaign): void {
+  camp.graveyard = [
+    ...(legacyWorld.graveyard || []),
+    ...(legacyWorld.obituary ? [legacyWorld.obituary] : []),
+  ];
+  // Never copy the dead character's personal chronicle into the new character's history.
+  camp.chronicle = [];
+  camp.lastCompressedTurn = 0;
+  camp.combat = { active: false, range: '', cover: '', environment: '', enemies: [] };
+  camp.pendingRoll = null;
+  camp.recentTransactions = [];
+
+  const predName = legacyWorld.character?.name || 'Unknown Predecessor';
+  const day = legacyWorld.clock?.day || 1;
+  const cause = legacyWorld.obituary?.cause || 'killed in action';
+  const priorEvents = (legacyWorld.chronicle || [])
+    .slice(-2)
+    .map((c) => c.summary)
+    .filter(Boolean)
+    .join(' ');
+  const worldLabel = camp.worldName || legacyWorld.worldName || '';
+
+  const predecessorLore: LoreEntry = {
+    id: uid('lore'),
+    title: `Fallen Predecessor: ${predName}`,
+    keywords: [predName, worldLabel, 'predecessor', 'rumor'].filter(Boolean),
+    summary: `${predName} died on Day ${day} (${cause}). Prior events: ${priorEvents}`.trim(),
+  };
+  camp.lorebook = [predecessorLore];
+}
+
 export function sanitizeBootstrappedCharacter(
   rawChar: Partial<CharacterSheet> | null | undefined,
   fallbackChar: CharacterSheet,
@@ -979,6 +1029,10 @@ export function buildStaticSystemPrompt(camp: Campaign, settings: AppSettings): 
   const c1Desc = camp.hudConfig.currency1Symbol
     ? `${camp.hudConfig.currency1Label} (${camp.hudConfig.currency1Symbol})`
     : camp.hudConfig.currency1Label;
+  const fallenNames = (camp.graveyard || []).map((g) => g.name).filter(Boolean);
+  const legacyIdentityGuard = fallenNames.length
+    ? `\n- LEGACY PROTAGONIST SEPARATION: You are running ONLY for the brand-new living protagonist "${pcName}". Fallen predecessor(s) (${fallenNames.join(', ')}) are DEAD third-person world history—NEVER call the player by a predecessor's name, NEVER slip back into their old storyline, and NEVER resume their unfinished combat or conversations.`
+    : '';
 
   return `You are a charismatic, sharp-paced Tabletop Game Master running an unforgettable solo RPG using the RULES and WORLD below.
 
@@ -999,7 +1053,7 @@ STRICT PLAYER AGENCY & PACING (NEVER VIOLATE):
 
 ENGINE LAWS:
 1. SECOND PERSON ONLY ("you", "your"). Never write "${pcName} does..." and never speak, decide, move, travel, or feel on the player's behalf. NPCs may call you "${pcCall}".
-2. STRICT CONTINUITY & ANTI-DRIFT: Treat LIVE_STATE, CHRONICLE, and last_beat as absolute canon. Never contradict established scene facts, active quests, injuries, or NPC debts, and NEVER resurrect NPCs listed in dead_npcs. Carry forward ongoing facts in scene.facts rather than dropping them; clear old-room NPCs from scene.present_npcs when moving to a new location.
+2. STRICT CONTINUITY & ANTI-DRIFT: Treat LIVE_STATE, CHRONICLE, and last_beat as absolute canon. Never contradict established scene facts, active quests, injuries, or NPC debts, and NEVER resurrect NPCs listed in dead_npcs. Carry forward ongoing facts in scene.facts rather than dropping them; clear old-room NPCs from scene.present_npcs when moving to a new location.${legacyIdentityGuard}
 3. MANDATORY ROLL LOCK (FREEZE BEFORE IMPACT):
 - Any combat attack, improvised throw, block/parry, dodge, grapple, spellcast under pressure, stealth attempt, trap disarm, lockpick, or contested persuasion MUST trigger \`pending_roll\` (with \`choices: []\`) UNLESS \`PLAYER_INPUT\` starts with \`[D100 ROLL RESOLVED]\`.
 - FREEZE BEFORE OUTCOME: When emitting \`pending_roll\`, write ONLY a taut 2–3 sentence setup stopping right BEFORE impact (e.g., as the blade swings down or as the stone leaves your hand). NEVER narrate whether an attack hits, misses, blocks, kills, or escapes before the player rolls.

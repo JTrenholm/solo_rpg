@@ -3,10 +3,12 @@ import test from 'node:test';
 import { createStarterCampaign, DEFAULT_RULES_MD, DEFAULT_WORLD_MD, defaultSettings, GM_STYLES } from './defaults';
 import { normalizeLocationGraph, placeNewLocationCoords } from './mapGraph';
 import {
+  applyLegacyWorldToCampaign,
   applyStateDeltas,
   BOOTSTRAP_JSON_CONTRACT,
   buildCompactStateSnapshot,
   buildEmptyCampaign,
+  buildLegacyBootstrapNote,
   buildStaticSystemPrompt,
   buildTurnRollReminder,
   buildWorldForgePrompt,
@@ -18,11 +20,13 @@ import {
   parseGameplayOutput,
   parseWorldForgeOutput,
   PROSE_STATE_CONTRACT,
+  resetTransientCampaignState,
   resolveD100Roll,
   resolvePendingRollFromSheet,
   rollDiceExpr,
   sanitizeBootstrappedCharacter,
   sanitizeNarrativeProse,
+  selectRelevantLore,
   WORLD_FORGE_TONES,
 } from './rpgEngine';
 import { buildTopoAtlas, computeShortestHops } from './topoMap';
@@ -971,6 +975,107 @@ test('client-side risky-action detector flags risky verbs, respects safe negatio
   assert.ok(safePrompt.includes('<<<ROLL>>>{...}<<<PROSE>>>'));
   assert.ok(safePrompt.includes('<<<NARRATE>>>'));
 });
+
+test('legacy world continuity keeps new hero chronicle clean, creates single third-person lore entry, and guards buildStaticSystemPrompt', () => {
+  const deadCamp = createStarterCampaign(1);
+  deadCamp.worldName = 'Oakhaven';
+  deadCamp.character.name = 'Kael Thorne';
+  deadCamp.clock = { day: 4, minutes: 1200 };
+  deadCamp.status = 'DEAD';
+  deadCamp.chronicle = [
+    { turnRange: 'T1-4', summary: 'Kael brokered a truce with Marta.' },
+    { turnRange: 'T5-8', summary: 'Kael infiltrated the Sunken Keep cellar.' },
+    { turnRange: 'T9-12', summary: 'Kael tripped the iron portcullis ambush.' },
+  ];
+  deadCamp.obituary = {
+    name: 'Kael Thorne',
+    alias: 'Red',
+    worldName: 'Oakhaven',
+    tier: 'Tier 1',
+    daysSurvived: 4,
+    turnsPlayed: 12,
+    finalCash: '35 gp',
+    cause: 'felled by skeletal halberdiers in the Sunken Keep',
+    highlights: ['Tripped the iron portcullis ambush.'],
+    diedAt: '2026-12-10T00:00:00.000Z',
+  };
+  deadCamp.combat = {
+    active: true,
+    range: 'Close',
+    cover: 'Broken pillar',
+    environment: 'Flooded crypt',
+    enemies: [{ name: 'Skeletal Halberdier', status: 'Fresh', distance: 'Close' }],
+  };
+
+  // Bootstrap note is empty for normal launches and strict for legacy launches
+  assert.equal(buildLegacyBootstrapNote('Sera Lind', null), '');
+  const legacyNote = buildLegacyBootstrapNote('Sera Lind', deadCamp);
+  assert.ok(legacyNote.includes('LEGACY WORLD CONTINUITY: A BRAND-NEW protagonist (Sera Lind)'));
+  assert.ok(legacyNote.includes('previous operative (Kael Thorne) died (felled by skeletal halberdiers in the Sunken Keep)'));
+  assert.ok(legacyNote.includes('Start at the safe hub on a fresh morning'));
+  assert.ok(legacyNote.includes("NEVER resume the dead character's active combat, conversation, or unfinished scene"));
+
+  // Hydrate new campaign with polluted transient fields to prove reset works
+  const newCamp = buildEmptyCampaign(1);
+  newCamp.worldName = 'Oakhaven';
+  newCamp.character.name = 'Sera Lind';
+  newCamp.chronicle = [{ turnRange: 'T1', summary: 'Should be wiped' }];
+  newCamp.lastCompressedTurn = 9;
+  newCamp.combat = { ...deadCamp.combat };
+  newCamp.pendingRoll = {
+    skill: 'Melee & Grit',
+    base_pct: 45,
+    modifiers: [],
+    target_pct: 45,
+    stakes: 'Old roll',
+  };
+  newCamp.recentTransactions = [
+    { turn: 12, kind: 'c1', amount: 15, reason: 'Old loot', before: 20, after: 35 },
+  ];
+
+  applyLegacyWorldToCampaign(newCamp, deadCamp);
+
+  // Personal chronicle & transient state must be completely clean
+  assert.deepEqual(newCamp.chronicle, []);
+  assert.equal(newCamp.lastCompressedTurn, 0);
+  assert.deepEqual(newCamp.combat, { active: false, range: '', cover: '', environment: '', enemies: [] });
+  assert.equal(newCamp.pendingRoll, null);
+  assert.deepEqual(newCamp.recentTransactions, []);
+
+  // Graveyard preserves predecessor obituary
+  assert.equal(newCamp.graveyard.length, 1);
+  assert.equal(newCamp.graveyard[0].name, 'Kael Thorne');
+
+  // Exactly ONE concise third-person lore entry summarizing the last 2 chronicle entries
+  assert.equal(newCamp.lorebook.length, 1);
+  const lore = newCamp.lorebook[0];
+  assert.equal(lore.title, 'Fallen Predecessor: Kael Thorne');
+  assert.deepEqual(lore.keywords, ['Kael Thorne', 'Oakhaven', 'predecessor', 'rumor']);
+  assert.ok(lore.summary.includes('Kael Thorne died on Day 4 (felled by skeletal halberdiers in the Sunken Keep).'));
+  assert.ok(lore.summary.includes('Kael infiltrated the Sunken Keep cellar.'));
+  assert.ok(lore.summary.includes('Kael tripped the iron portcullis ambush.'));
+  assert.ok(!lore.summary.includes('brokered a truce')); // only last 2 entries
+
+  // selectRelevantLore finds the predecessor when asking about rumors
+  const matchedLore = selectRelevantLore(newCamp, 'I ask Marta about any rumor from the keep');
+  assert.equal(matchedLore.length, 1);
+  assert.equal(matchedLore[0].title, 'Fallen Predecessor: Kael Thorne');
+
+  // buildStaticSystemPrompt reinforces protagonist separation for legacy campaigns only
+  const legacySys = buildStaticSystemPrompt(newCamp, defaultSettings());
+  assert.ok(legacySys.includes('LEGACY PROTAGONIST SEPARATION'));
+  assert.ok(legacySys.includes('living protagonist "Sera Lind"'));
+  assert.ok(legacySys.includes('Kael Thorne'));
+
+  const freshCamp = createStarterCampaign(2);
+  resetTransientCampaignState(freshCamp);
+  assert.deepEqual(freshCamp.combat, { active: false, range: '', cover: '', environment: '', enemies: [] });
+  assert.equal(freshCamp.pendingRoll, null);
+  assert.deepEqual(freshCamp.recentTransactions, []);
+  const freshSys = buildStaticSystemPrompt(freshCamp, defaultSettings());
+  assert.ok(!freshSys.includes('LEGACY PROTAGONIST SEPARATION'));
+});
+
 
 
 
