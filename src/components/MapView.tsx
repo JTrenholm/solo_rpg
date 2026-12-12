@@ -1478,7 +1478,7 @@ export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onR
             </div>
           )}
 
-          <div className="pt-2 flex flex-wrap gap-2">
+          <div className="pt-2 flex flex-wrap items-center gap-2">
             {isHere ? (
               <button
                 type="button"
@@ -1489,17 +1489,28 @@ export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onR
                 <span>Current Location — Return to Play</span>
               </button>
             ) : (
-              <button
-                type="button"
-                disabled={campaign.status === 'DEAD'}
-                onClick={() => onTravel(selected.id)}
-                className="min-h-[44px] px-4 rounded-xl bg-[var(--accent)] text-[#0b0d11] text-sm font-semibold hover:opacity-90 disabled:opacity-40 inline-flex items-center gap-2 cursor-pointer"
-              >
-                <Navigation className="w-4 h-4" aria-hidden="true" />
-                <span>
-                  {isAdjacent ? `Travel to ${selected.name}` : `Head to ${selected.name}`}
-                </span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  data-testid="map-travel-btn"
+                  disabled={campaign.status === 'DEAD' || Boolean(campaign.combat?.active)}
+                  onClick={() => onTravel(selected.id)}
+                  className="min-h-[44px] px-4 rounded-xl bg-[var(--accent)] text-[#0b0d11] text-sm font-semibold hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Navigation className="w-4 h-4" aria-hidden="true" />
+                  <span>
+                    {isAdjacent ? `Travel to ${selected.name}` : `Head to ${selected.name}`}
+                  </span>
+                </button>
+                {campaign.combat?.active && (
+                  <span
+                    data-testid="map-combat-lock-pill"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#ef4444]/14 border border-[#ef4444]/45 text-xs font-semibold text-[#fca5a5]"
+                  >
+                    ⚔ In Combat — Disengage First
+                  </span>
+                )}
+              </>
             )}
           </div>
         </div>

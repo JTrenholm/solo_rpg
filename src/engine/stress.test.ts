@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createStarterCampaign, DEFAULT_RULES_MD, DEFAULT_WORLD_MD, defaultSettings, GM_STYLES } from './defaults';
+import { extractErrorCodeOrReason, formatFallbackToast, MEMORY_MODEL, PLAY_MODEL } from './gmClient';
 import { normalizeLocationGraph, placeNewLocationCoords } from './mapGraph';
 import {
   adjustCustomSkill,
@@ -25,22 +26,26 @@ import {
   buildWorldForgePrompt,
   CAMPAIGN_SCOPES,
   captureBeforeTurnCheckpointMeta,
+  checkPreFlightRealityGate,
   CHRONICLE_COMPRESS_SYSTEM_PROMPT,
   clampNpcAttitude,
   CLOCK_KIND_COLORS,
   createBeatCheckpoint,
   DEFAULT_FALLBACK_SKILL_NAMES,
+  DESPERATE_ESCAPE_PROMPT,
   detectDefaultScopeFromWorldMd,
   detectRiskyPlayerAction,
   ensureCampaignFields,
   extractStreamingProse,
   formatMoney,
+  getActiveCombatEnemyNames,
   getCustomSkillsRemaining,
   getDaylightBand,
   getDaylightMeta,
   getNpcAttitudeLabel,
   getNpcMonogram,
   hasBoardNotification,
+  IMPOSSIBLE_IN_COMBAT_RE,
   isMapNodeHot,
   isShopItemRepeatable,
   MAX_BEAT_CHECKPOINTS,
@@ -754,7 +759,7 @@ test('GM_STYLES and buildStaticSystemPrompt enforce strict player agency and zer
   assert.ok(sysPrompt.includes('EXAMPLE OF WHAT NOT TO DO:'));
   assert.ok(sysPrompt.includes('EXAMPLE OF CORRECT RESPONSE:'));
   assert.ok(sysPrompt.includes('3. MANDATORY ROLL LOCK (FREEZE BEFORE IMPACT)'));
-  assert.ok(sysPrompt.includes('FREEZE BEFORE OUTCOME:'));
+  assert.ok(sysPrompt.includes('HARD FREEZE BEFORE IMPACT:'));
   assert.ok(sysPrompt.includes('ONE CHECK AT A TIME:'));
   assert.ok(sysPrompt.includes('COMBAT STATE:'));
   assert.ok(sysPrompt.includes('[D100 ROLL RESOLVED]'));
@@ -2486,5 +2491,213 @@ test('Phase 4: Causal Chronicle Compression prompt and upgraded /canon_check pro
   assert.ok(reminder.includes('npcs_upsert'));
   assert.ok(reminder.includes('clocks_upsert'));
 });
+
+test('Surgical fixes 1-4: rank sanitizer regex blocks compound harm strings, engine laws lock rest/freeze/era/stealth, and fallback diagnostic formats HTTP codes', () => {
+  // 1. Rank sanitizer blocks compound & single harm/health strings, preserves real ranks
+  const camp = createStarterCampaign(1);
+  ensureCampaignFields(camp);
+  camp.character.tier = 'Frontier Scout';
+
+  const blockedLabels = [
+    'Wounded (-10%)',
+    'Critical — Bleeding (-25%)',
+    'Injured',
+    'Dead',
+    'Scuffed (1/4)',
+    'Grazed',
+    'Bruised shoulder',
+    'OK',
+    'Down',
+  ];
+  for (const bad of blockedLabels) {
+    applyStateDeltas(camp, { rank: bad });
+    assert.equal(camp.character.tier, 'Frontier Scout', `deltas.rank="${bad}" should be ignored`);
+    applyStateDeltas(camp, { tier_label: bad });
+    assert.equal(camp.character.tier, 'Frontier Scout', `deltas.tier_label="${bad}" should be ignored`);
+  }
+
+  applyStateDeltas(camp, { rank: 'Veteran Delver' });
+  assert.equal(camp.character.tier, 'Veteran Delver');
+
+  // 2 & 3. Hardcoded engine laws contain Interrupted Rest, Hard Freeze, Era & Physics, and Stealth Double-Jeopardy rules
+  const laws = buildHardcodedEngineLaws(camp, defaultSettings());
+  assert.ok(laws.includes('INTERRUPTED REST RULE'));
+  assert.ok(laws.includes('DO NOT emit set_time or advance_day'));
+  assert.ok(laws.includes('HARD FREEZE BEFORE IMPACT'));
+  assert.ok(laws.includes('a sleeve being pinned'));
+  assert.ok(laws.includes('ERA & PHYSICS CHECK'));
+  assert.ok(laws.includes('1777 flintlocks are single-shot muzzleloaders'));
+  assert.ok(laws.includes('DO NOT DOUBLE-JEOPARDY STEALTH'));
+  assert.ok(laws.includes('"Already Concealed" modifier'));
+
+  // 4. Primary gameplay model is never flash-lite, and fallback toast exposes exact HTTP error/reason
+  assert.notEqual(PLAY_MODEL, MEMORY_MODEL);
+  assert.ok(!PLAY_MODEL.includes('flash-lite'));
+
+  const reason429 = extractErrorCodeOrReason(new Error('Got status 429 RESOURCE_EXHAUSTED: quota exceeded'));
+  assert.equal(reason429, '429 RESOURCE_EXHAUSTED');
+  assert.equal(
+    formatFallbackToast(reason429, 'gemini-3.1-flash-lite'),
+    'Primary model error (429 RESOURCE_EXHAUSTED) — fell back to gemini-3.1-flash-lite'
+  );
+
+  const reason503 = extractErrorCodeOrReason({ status: 503, message: 'UNAVAILABLE: overloaded' });
+  assert.equal(reason503, '503 UNAVAILABLE');
+  assert.equal(
+    formatFallbackToast(reason503, 'gemini-3.1-flash-lite'),
+    'Primary model error (503 UNAVAILABLE) — fell back to gemini-3.1-flash-lite'
+  );
+});
+
+test('Reality Gate Layer 1: pre-flight guard blocks impossible mid-combat actions without false positives or blocking commands/rolls', () => {
+  const camp = createStarterCampaign(1);
+  ensureCampaignFields(camp);
+
+  // Out of combat: sleeping or heading home is allowed
+  assert.equal(checkPreFlightRealityGate(camp, 'I go to sleep until dawn.'), null);
+
+  // Enter active combat with 1 active enemy and 1 downed enemy
+  camp.combat = {
+    active: true,
+    range: 'Close',
+    cover: '',
+    playerCover: 'Light Cover',
+    environment: 'Gatehouse courtyard',
+    enemies: [
+      { name: 'Rust-Tooth Archer', hp: 2, maxHp: 2, status: 'Fresh', distance: 'Medium', intent: 'Drawing bow' },
+      { name: 'Goblin Scout', hp: 0, maxHp: 2, status: 'Down', distance: 'Close' },
+    ],
+  };
+
+  assert.equal(getActiveCombatEnemyNames(camp), 'Rust-Tooth Archer');
+
+  // True positives during combat
+  const sleepBlock = checkPreFlightRealityGate(camp, 'I go to sleep until morning.');
+  assert.ok(sleepBlock);
+  assert.equal(sleepBlock.kind, 'combat');
+  assert.ok(sleepBlock.message.includes('⚔ Active Combat'));
+  assert.ok(sleepBlock.message.includes('Rust-Tooth Archer'));
+  assert.equal(sleepBlock.originalInput, 'I go to sleep until morning.');
+
+  assert.ok(checkPreFlightRealityGate(camp, 'I head home and visit the shop'));
+  assert.ok(checkPreFlightRealityGate(camp, 'I take a nap behind the wall'));
+  assert.ok(checkPreFlightRealityGate(camp, 'I fast travel back to Brindleford'));
+
+  // False-positive safety: putting a guard to sleep is NOT self-resting!
+  assert.equal(IMPOSSIBLE_IN_COMBAT_RE.test('I use chloroform to put the guard to sleep'), false);
+  assert.equal(checkPreFlightRealityGate(camp, 'I put the guard to sleep with a sleeper hold'), null);
+
+  // Slash commands, resolved rolls, and forceEscape bypass pre-flight guard
+  assert.equal(checkPreFlightRealityGate(camp, '/fix_state rest until dawn'), null);
+  assert.equal(checkPreFlightRealityGate(camp, '/canon_check go home and sleep'), null);
+  assert.equal(
+    checkPreFlightRealityGate(camp, '[D100 ROLL RESOLVED] Attempted to run home', { isRoll: true }),
+    null
+  );
+  assert.equal(
+    checkPreFlightRealityGate(camp, DESPERATE_ESCAPE_PROMPT, { forceEscape: true }),
+    null
+  );
+});
+
+test('Reality Gate Layer 2: <<<THINK>>> Step 0, REALITY & FEASIBILITY LAW, streaming hide, and <<<BLOCK>>> parser', () => {
+  const camp = createStarterCampaign(1);
+  ensureCampaignFields(camp);
+
+  assert.ok(PROSE_STATE_CONTRACT.includes('0) Feasibility:'));
+  assert.ok(PROSE_STATE_CONTRACT.includes('<<<BLOCK>>>'));
+  assert.ok(PROSE_STATE_CONTRACT.includes('<<<END_BLOCK>>>'));
+
+  const laws = buildHardcodedEngineLaws(camp, defaultSettings());
+  assert.ok(laws.includes('REALITY & FEASIBILITY LAW'));
+  assert.ok(laws.includes('NEVER "YES, AND" IMPOSSIBLE ACTIONS'));
+  assert.ok(laws.includes('PATH A — HARD BLOCK'));
+  assert.ok(laws.includes('PATH B — MULTI-STEP LEAP'));
+
+  // Streaming hides partial and complete <<<BLOCK>>> tokens without flashing JSON
+  assert.equal(extractStreamingProse('<<<THINK>>>0) Feasibility: no<<<END_THINK>>><<<BL').prose, '');
+  assert.equal(
+    extractStreamingProse(
+      '<<<THINK>>>0) Feasibility: 0 ammo<<<END_THINK>>><<<BLOCK>>>{"reason":"Your flintlock is unloaded."'
+    ).prose,
+    ''
+  );
+
+  // parseGameplayOutput extracts block cleanly with zero prose/rolls/deltas
+  const rawBlock = `<<<THINK>>>
+0) Feasibility: Marta is in Brindleford, player is in Sunken Keep.
+<<<END_THINK>>>
+<<<BLOCK>>>{"reason":"Marta Greaves is back in Brindleford Village, not here in the Gatehouse.","suggested_action":"Search the Gatehouse courtyard for a dry passage."}<<<END_BLOCK>>>`;
+
+  const parsed = parseGameplayOutput(rawBlock);
+  assert.ok(parsed.block);
+  assert.equal(
+    parsed.block.reason,
+    'Marta Greaves is back in Brindleford Village, not here in the Gatehouse.'
+  );
+  assert.equal(
+    parsed.block.suggested_action,
+    'Search the Gatehouse courtyard for a dry passage.'
+  );
+  assert.equal(parsed.narrative, '');
+  assert.equal(parsed.pending_roll, null);
+  assert.equal(parsed.state_deltas, null);
+});
+
+test('Reality Gate Layer 3: hard post-response combat locks block time skips, travel, and shops, and validate map locations', () => {
+  const camp = createStarterCampaign(1);
+  ensureCampaignFields(camp);
+  camp.clock = { day: 1, minutes: 600 }; // 10:00
+  camp.character.locationId = 'sunken_gate';
+  camp.combat = {
+    active: true,
+    range: 'Close',
+    cover: '',
+    playerCover: 'Light Cover',
+    environment: 'Courtyard',
+    enemies: [{ name: 'Goblin Raider', hp: 2, maxHp: 2, status: 'Fresh', distance: 'Close' }],
+  };
+  camp.activeShop = {
+    vendor: 'Illegal Mid-Combat Vendor',
+    items: [{ name: 'Potion', price: 25, type: 'heal' }],
+  };
+
+  // While combat remains active: set_time, advance_day, moved_to, location_id, shop, and >5m elapsed are blocked/clamped
+  applyStateDeltas(camp, {
+    set_time: '08:00',
+    advance_day: true,
+    minutes_delta: 240,
+    moved_to: 'brindleford',
+    location_id: 'brindleford',
+  });
+
+  assert.equal(camp.clock.day, 1, 'advance_day and set_time must be blocked mid-combat');
+  assert.equal(camp.clock.minutes, 605, 'minutes_delta must be clamped to max 5m mid-combat');
+  assert.equal(camp.character.locationId, 'sunken_gate', 'district travel must be blocked mid-combat');
+  assert.equal(camp.activeShop, null, 'activeShop must be cleared/blocked while in combat');
+
+  // Once combat ends (combat.active: false), movement to a VALID location works, while hallucinated locations are ignored
+  applyStateDeltas(camp, {
+    combat: { active: false, enemies: [] },
+    moved_to: 'hallucinated_crystal_palace',
+    time_minutes_elapsed: 30,
+  });
+  assert.equal(camp.combat.active, false);
+  assert.equal(camp.clock.minutes, 635, 'normal time progression works once combat ends');
+  assert.equal(
+    camp.character.locationId,
+    'sunken_gate',
+    'hallucinated location must NOT mutate locationId'
+  );
+
+  applyStateDeltas(camp, {
+    moved_to: 'Brindleford Village',
+    set_time: '20:00',
+  });
+  assert.equal(camp.character.locationId, 'brindleford', 'valid map node name resolves cleanly');
+  assert.equal(camp.clock.minutes, 1200, 'set_time works cleanly once out of combat');
+});
+
+
 
 

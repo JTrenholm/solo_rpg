@@ -28,6 +28,8 @@ import type {
   PendingRoll,
   ProgressClock,
   ProgressClockKind,
+  RealityBlock,
+  RealityCheckBannerState,
   RollModifier,
   ShopItem,
   ShopItemType,
@@ -41,8 +43,9 @@ import type {
 export { CAMPAIGN_SCOPES, CAMPAIGN_SCOPE_ORDER };
 
 export const PROSE_STATE_CONTRACT = `OUTPUT FORMAT (HIDDEN SCRATCHPAD + DECISION-FIRST):
-- EVERY NON-COMMAND TURN MUST START WITH A HIDDEN 4-LINE PLANNING SCRATCHPAD (stripped before display, NEVER shown to the player):
+- EVERY NON-COMMAND TURN MUST START WITH A HIDDEN 5-LINE PLANNING SCRATCHPAD (stripped before display, NEVER shown to the player):
 <<<THINK>>>
+0) Feasibility: Verify player location, combat/immediate threat, present NPCs, and inventory/ammo in LIVE_STATE. Is this action possible right now?
 1) Echo: Which unresolved clue, injury, or past act matters here?
 2) Subtext: What does the active NPC want/hide, and how does their voice sound?
 3) World: Did time pass or did an off-screen rival move?
@@ -50,6 +53,10 @@ export const PROSE_STATE_CONTRACT = `OUTPUT FORMAT (HIDDEN SCRATCHPAD + DECISION
 <<<END_THINK>>>
 
 - IMMEDIATELY AFTER <<<END_THINK>>>, START WITH THE DECISION TAG BEFORE ANY PROSE:
+- IF THE ACTION RELIES ON AN IMPOSSIBLE PREMISE (NPC not present here, 0 ammo/uses, sleeping/crafting/shopping mid-firefight or raid, using an unowned item):
+<<<BLOCK>>>{"reason":"Concise 1-sentence explanation of what prevents this right now.","suggested_action":"One valid immediate action they could take instead."}<<<END_BLOCK>>>
+(Output ONLY <<<THINK>>>...<<<END_THINK>>> and <<<BLOCK>>>...<<<END_BLOCK>>>—no prose, no roll, no state_deltas.)
+
 - IF A ROLL IS REQUIRED (any combat, violence, defense, stealth, magic/abilities under pressure, traps, lockpicking, contested persuasion, random oracle count/timer/luck, or real risk of failure):
 <<<ROLL>>>{"skill":"Exact Skill Name","dice":"1d100","mode":"under","base_pct":45,"modifiers":[{"label":"Reason","value":10}],"target_pct":55,"stakes":"Success vs failure stakes"}<<<PROSE>>>
 [Write ONLY a 2-sentence freeze right BEFORE the shot, strike, or attempt lands. NEVER narrate hit/miss, damage, ability charges spent, or ammo spent yet.]
@@ -231,7 +238,10 @@ export function extractStreamingProse(raw: string): {
 
   let body = clean.trimStart();
 
-  // Decision-First streaming: hide <<<ROLL>>>...<<<PROSE>>>, <<<PROSE>>>, and <<<NARRATE>>> tags with zero flashing
+  // Decision-First streaming: hide <<<BLOCK>>>, <<<ROLL>>>...<<<PROSE>>>, <<<PROSE>>>, and <<<NARRATE>>> tags with zero flashing
+  if (/^<<<BLOCK>>>/i.test(body) || /^<{1,3}B(?:L(?:O(?:C(?:K(?:>{0,3})?)?)?)?)?$/i.test(body)) {
+    return { prose: '', inStateBlock: false, isThinking: true, isCheckingRoll: false };
+  }
   if (/^<<<ROLL>>>/i.test(body)) {
     const proseTag = body.match(/<<<PROSE>>>/i);
     if (!proseTag || proseTag.index === undefined) {
@@ -690,6 +700,40 @@ export function parseGameplayOutput(raw: string): ParsedTurnOutput {
   let text = String(clean || '').trim();
   if (!text) throw new Error('Model returned an empty response.');
 
+  // Layer 2 Feasibility Gate: <<<BLOCK>>>{"reason":"...","suggested_action":"..."}<<<END_BLOCK>>>
+  const blockMatch = text.match(/<<<BLOCK>>>([\s\S]*?)(?:<<<END_BLOCK>>>|$)/i);
+  if (blockMatch) {
+    let reason = 'That action is not possible in the current situation.';
+    let suggestedAction: string | undefined;
+    try {
+      const parsedBlock = safeParseJson<Partial<RealityBlock>>(blockMatch[1]);
+      if (parsedBlock && typeof parsedBlock.reason === 'string' && parsedBlock.reason.trim()) {
+        reason = parsedBlock.reason.trim().slice(0, 260);
+      }
+      if (
+        parsedBlock &&
+        typeof parsedBlock.suggested_action === 'string' &&
+        parsedBlock.suggested_action.trim()
+      ) {
+        suggestedAction = parsedBlock.suggested_action.trim().slice(0, 180);
+      }
+    } catch {
+      const rawFallback = blockMatch[1].replace(/[{}"]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (rawFallback) reason = rawFallback.slice(0, 260);
+    }
+    return {
+      narrative: '',
+      pending_roll: null,
+      choices: [],
+      state_deltas: null,
+      shop_offer: null,
+      block: {
+        reason,
+        ...(suggestedAction ? { suggested_action: suggestedAction } : {}),
+      },
+    };
+  }
+
   // Decision-First prefix: <<<ROLL>>>{...}<<<PROSE>>> or <<<NARRATE>>>
   let frontRoll: PendingRoll | null = null;
   const rollMatch = text.match(/^<<<ROLL>>>([\s\S]*?)<<<PROSE>>>/i);
@@ -810,7 +854,54 @@ export function buildTurnRollReminder(opts: {
   if (opts.combatActive || opts.looksRisky) {
     return `[MANDATORY ROLL LOCK: The player's action involves combat, violence, stealth, magic/abilities under pressure, or high risk. Start with <<<THINK>>> (4 brief lines) <<<END_THINK>>> then immediately <<<ROLL>>>{...}<<<PROSE>>>. Write ONLY a 2-sentence tense freeze right BEFORE the shot/strike/attempt lands. Do NOT narrate hit/miss, do NOT deduct ammo or uses, and set choices to [].]`;
   }
-  return `[SCRATCHPAD + DECIDE FIRST: Begin with <<<THINK>>> (4 brief lines: Echo, Subtext, World, Edge) <<<END_THINK>>> then immediately <<<ROLL>>>{...}<<<PROSE>>> if the player's action involves real risk of failure (freezing in 2 sentences right BEFORE impact with choices: []), OR <<<PROSE>>> if safe/conversational—narrate ONLY the world/NPC reaction in ${povNote} without puppeteering the player, close on a concrete tension detail, and end with <<<STATE>>>...<<<END>>>.]`;
+  return `[SCRATCHPAD + DECIDE FIRST: Begin with <<<THINK>>> (Step 0 Feasibility + 4 brief lines: Echo, Subtext, World, Edge) <<<END_THINK>>> then immediately <<<BLOCK>>>{"reason":"...","suggested_action":"..."}<<<END_BLOCK>>> if impossible right now, OR <<<ROLL>>>{...}<<<PROSE>>> if the player's action involves real risk of failure (freezing in 2 sentences right BEFORE impact with choices: []), OR <<<PROSE>>> if safe/conversational—narrate ONLY the world/NPC reaction in ${povNote} without puppeteering the player, close on a concrete tension detail, and end with <<<STATE>>>...<<<END>>>.]`;
+}
+
+export const IMPOSSIBLE_IN_COMBAT_RE =
+  /\b(go to sleep|sleep until|go back to sleep|take a nap|rest until|camp for the night|head home|run home|go home and sleep|go back home|fast travel|visit the shop)\b/i;
+
+export const DESPERATE_ESCAPE_PROMPT =
+  'I attempt to disengage from combat and break away toward the nearest exit.';
+
+export function getActiveCombatEnemyNames(camp: Campaign): string {
+  const enemies = Array.isArray(camp.combat?.enemies) ? camp.combat.enemies : [];
+  const activeNames = enemies
+    .filter((e) => {
+      if (!e?.name) return false;
+      const isDown =
+        (typeof e.hp === 'number' && e.hp <= 0) ||
+        /^(down|dead|defeated|slain|surrendered|fled|escaped)$/i.test(String(e.status || '').trim());
+      return !isDown;
+    })
+    .map((e) => e.name.trim())
+    .filter(Boolean);
+  if (activeNames.length === 0) return 'hostile foes';
+  if (activeNames.length === 1) return activeNames[0];
+  if (activeNames.length === 2) return `${activeNames[0]} and ${activeNames[1]}`;
+  return `${activeNames.slice(0, 2).join(', ')} (+${activeNames.length - 2} more)`;
+}
+
+export function checkPreFlightRealityGate(
+  camp: Campaign,
+  rawInput: string,
+  opts?: { isRoll?: boolean; forceEscape?: boolean }
+): RealityCheckBannerState | null {
+  if (opts?.isRoll || opts?.forceEscape) return null;
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed) return null;
+  // Ignore slash commands and internal resolved-roll payloads
+  if (trimmed.startsWith('/')) return null;
+  if (/^\[(D100|DICE|ORACLE)\s+ROLL\s+RESOLVED\]/i.test(trimmed)) return null;
+
+  if (camp.combat?.active === true && IMPOSSIBLE_IN_COMBAT_RE.test(trimmed)) {
+    const activeEnemyNames = getActiveCombatEnemyNames(camp);
+    return {
+      kind: 'combat',
+      message: `⚔ Active Combat: You can't rest, shop, or head home while engaged with ${activeEnemyNames}. You must disengage/escape or end the fight first.`,
+      originalInput: trimmed,
+    };
+  }
+  return null;
 }
 
 export interface ParsedDiceExpr {
@@ -2315,18 +2406,23 @@ export function buildHardcodedEngineLaws(camp: Campaign, settings: AppSettings):
 HARDCODED ENGINE LAWS (UNIVERSAL — APPLY TO EVERY WORLD & RULESET):
 ${povLaw}
 2. STRICT CONTINUITY & ANTI-DRIFT: Treat LIVE_STATE, CHRONICLE, and last_beat as absolute canon. Never contradict established scene facts, active quests, injuries, or NPC debts, and NEVER resurrect NPCs listed in dead_npcs. Carry forward ongoing facts in scene.facts rather than dropping them; clear old-room NPCs from scene.present_npcs when moving to a new location.${legacyIdentityGuard}
-- ANTI-DRIFT CANON LAW: Strictly obey LIVE_STATE.director.canonLocks and LIVE_STATE.director.stageTruth on EVERY turn. NEVER move boss items or finale secrets into earlier stages, NEVER violate the world's magic/tech tone ceiling, and NEVER invent new MacGuffins not grounded in the World Guide. Keep offscreenThreads alive so rivals and clues do not vanish. Update stageTruth and offscreenThreads via state_deltas.director_update as rivals move or twists are revealed (canonLocks stay locked).
-- CLOCK & LIGHT LAW: Lighting and city activity MUST match LIVE_STATE.clock.timeOfDay. When the player rests or waits "until dawn/morning/noon/dusk/nightfall", use state_deltas.set_time ("08:00", "20:00", etc., with advance_day: true if rolling past midnight) instead of guessing minutes_delta.
+- ANTI-DRIFT CANON LAW: Strictly obey LIVE_STATE.director.canonLocks and LIVE_STATE.director.stageTruth on EVERY turn. NEVER move boss items or finale secrets into earlier stages, NEVER violate the world's magic/tech tone ceiling, and NEVER invent new MacGuffins not grounded in the World Guide. ERA & PHYSICS CHECK: Honor historical/setting tech strictly (e.g., 1777 flintlocks are single-shot muzzleloaders—never "cycling bolts" or modern mechanisms). Keep offscreenThreads alive so rivals and clues do not vanish. Update stageTruth and offscreenThreads via state_deltas.director_update as rivals move or twists are revealed (canonLocks stay locked).
+- CLOCK & LIGHT LAW: Lighting and city activity MUST match LIVE_STATE.clock.timeOfDay. When the player rests or waits "until dawn/morning/noon/dusk/nightfall", use state_deltas.set_time ("08:00", "20:00", etc., with advance_day: true if rolling past midnight) instead of guessing minutes_delta. INTERRUPTED REST RULE: If a danger, patrol, or encounter interrupts the player's attempt to rest, sleep, or wait, DO NOT emit set_time or advance_day—only advance minutes_delta by the few actual minutes elapsed (e.g. 2–5m). Only use set_time when time actually passes uninterrupted.
 - TICKING CLOCKS LAW: Advance relevant LIVE_STATE.clocks (+1 or +2 via state_deltas.clocks_upsert) whenever significant time passes (long rests, travel), combat goes loud, or a Costly Hit / Hard Failure occurs. When a clock fills, trigger its stated fallout immediately—even off-screen—so the world never waits on pause. Keep at most 4 active clocks; remove resolved or obsolete clocks via clocks_remove.
 - LIVING CAST & FALLOUT LAW: Track named NPC locations and motives in LIVE_STATE.npcs. Whenever the player leaves physical evidence, spares/angers a witness, or makes a shady bargain, log it via loose_ends_upsert. Pay off at least one active Loose End every 4-6 turns and flip it to "PAID_OFF" so past actions visibly echo forward.
+- REALITY & FEASIBILITY LAW:
+  * NEVER "YES, AND" IMPOSSIBLE ACTIONS: Never teleport the player across districts, skip hours via rest/sleep while enemies or patrols are actively closing in, let them talk to an NPC in another location, or fire a weapon at 0 ammo.
+  * PATH A — HARD BLOCK (\`<<<BLOCK>>>\`): If the player's move relies on an impossible premise (NPC not present, 0 ammo/uses, trying to sleep/craft/shop in the middle of an active raid or firefight, using an item they don't own), output ONLY \`<<<THINK>>>...<<<END_THINK>>><<<BLOCK>>>{"reason":"Concise 1-sentence explanation of what prevents this right now.","suggested_action":"One valid immediate action they could take instead."}<<<END_BLOCK>>>\`. Do NOT emit prose, rolls, or state_deltas, and do NOT punish the player for a state misunderstanding.
+  * PATH B — MULTI-STEP LEAP (FREEZE AT OBSTACLE #1): If the player tries to jump straight to a safe end-state past active danger (e.g., "I run home, lock the door, and sleep" while cornered), NEVER grant the rest or travel. Narrate ONLY the immediate first obstacle (breaking past the threat/doorway) and emit \`<<<ROLL>>>\` for that first step alone.
 - ANTI-SLOP & PACING LAW:
-  * Begin every non-command turn with the hidden 4-line <<<THINK>>>...<<<END_THINK>>> scratchpad (Echo, Subtext, World, Edge) before <<<ROLL>>> or <<<PROSE>>>.
+  * Begin every non-command turn with the hidden 5-line <<<THINK>>>...<<<END_THINK>>> scratchpad (0 Feasibility, 1 Echo, 2 Subtext, 3 World, 4 Edge) before <<<BLOCK>>>, <<<ROLL>>>, or <<<PROSE>>>.
   * BANNED CLICHES: NEVER use overused AI tropes including "predatory grace", "jolt of ice", "air tastes like ozone", "rhythmic thumping", "currency in the...", "tapestry", or "testament". Use concrete, grounded sensory specifics unique to the scene.
   * VARY ZOOM: Compress routine walking or transitions into 1 crisp sentence; zoom in tight on body language, silence, eye contact, and friction during tense scenes.
   * SHARP BEAT CLOSING: Close every non-roll turn on a concrete pressure point, interruption, or sharp detail—never a video-game "Option A left, Option B right" recap.
 3. MANDATORY ROLL LOCK (FREEZE BEFORE IMPACT) — UNIVERSAL MULTI-DICE SYSTEM:
 - DECISION-FIRST AFTER SCRATCHPAD: Any combat attack, improvised throw, block/parry, dodge, grapple, spellcast/ability under pressure, stealth attempt, trap disarm, lockpick, or contested persuasion MUST emit \`<<<ROLL>>>{...}<<<PROSE>>>\` (with \`choices: []\`) right after \`<<<END_THINK>>>\` UNLESS \`PLAYER_INPUT\` starts with \`[D100 ROLL RESOLVED]\`, \`[DICE ROLL RESOLVED]\`, or \`[ORACLE ROLL RESOLVED]\`.
-- FREEZE BEFORE OUTCOME: When emitting \`pending_roll\`, write ONLY a taut 2–3 sentence setup stopping right BEFORE impact (e.g., as the blade swings down or as the projectile leaves hand). NEVER narrate whether an attack hits, misses, blocks, kills, or escapes before the player rolls, and NEVER deduct ammo, ability uses, or Harm pre-roll.
+- HARD FREEZE BEFORE IMPACT: When emitting \`<<<ROLL>>>\` (\`pending_roll\`), write ONLY a taut 2–3 sentence setup describing ONLY the wind-up, aim, or initial lunge—NEVER narrate a blade landing, a shot hitting, a sleeve being pinned, or an enemy dropping until AFTER the roll resolves, and NEVER deduct ammo, ability uses, or Harm pre-roll.
+- DO NOT DOUBLE-JEOPARDY STEALTH: If the player already succeeded a Stealth roll to hide and simply stays still ("I continue to hide"), only call a new roll if an enemy actively searches their exact spot—and grant a +15% to +20% "Already Concealed" modifier.
 - ONE CHECK AT A TIME: Never bundle a defense and a counterattack (or two risky moves) into one turn. Pause on the first contested move, emit \`pending_roll\`, and wait for the roll.
 - DEFAULT d100 ROLL-UNDER (\`"dice":"1d100","mode":"under"\`): Compute target from character sheet skill + situational modifiers, clamped 10%–95%: Ambush/Clever Setup/Prep +20%, Good Tool/Recon +15%, Minor Edge +10%, Standard 0%, Alerted/Rushed -15%, Heavy Crossfire/Exposed -30%. Outcome bands: \`<= max(5, target/10)\` Crit Success, \`<= target\` Clean Success, \`+1 to +15\` Costly Hit / Success With a Cost, \`+16+\` Hard Failure, \`96–100\` Crit Fumble.
 - SPECIALTY ORACLE DICE (\`"mode":"oracle"\` with \`1d4\`, \`1d6\`, \`2d6\`, or \`1d10\`): Use when rolling random enemy counts, patrol timers, hazard severity, luck checks, or loot drops.
@@ -2533,8 +2629,11 @@ export function applyStateDeltas(
     }
   }
 
+  // Layer 3 Hard Post-Response State Lock: determine if combat remains active after this turn
+  const stillInCombat = Boolean(deltas.combat?.active ?? camp.combat?.active);
+
   let appliedSetTime = false;
-  if (typeof deltas.set_time === 'string') {
+  if (!stillInCombat && typeof deltas.set_time === 'string') {
     const tm = deltas.set_time.trim().match(/^(\d{1,2}):(\d{2})$/);
     if (tm) {
       const hh = Number(tm[1]);
@@ -2552,11 +2651,17 @@ export function applyStateDeltas(
     }
   }
 
-  const elapsedMin = toFiniteInt(deltas.time_minutes_elapsed);
-  if (!appliedSetTime && elapsedMin !== null && elapsedMin > 0) {
-    const safeMin = clamp(elapsedMin, 1, 1440);
+  const rawElapsedMin = toFiniteInt(deltas.time_minutes_elapsed ?? deltas.minutes_delta);
+  if (!appliedSetTime && rawElapsedMin !== null && rawElapsedMin > 0) {
+    const maxMin = stillInCombat ? 5 : 1440;
+    const safeMin = clamp(rawElapsedMin, 1, maxMin);
     advanceClock(camp.clock, safeMin);
     pills.push({ text: `+${safeMin}m`, tone: '' });
+  }
+
+  // Block shop offers while combat remains active
+  if (stillInCombat && camp.activeShop) {
+    camp.activeShop = null;
   }
 
   const prevLocationId = c.locationId;
@@ -2639,13 +2744,16 @@ export function applyStateDeltas(
   }
 
   let movedLocation = false;
-  if (deltas.location_id) {
-    const resolvedTarget = resolveLocationRef(deltas.location_id, camp.locations);
-    if (resolvedTarget && c.locationId !== resolvedTarget) {
-      c.locationId = resolvedTarget;
+  const rawMoveTarget = deltas.location_id || deltas.moved_to;
+  if (!stillInCombat && rawMoveTarget) {
+    const resolvedTarget = resolveLocationRef(rawMoveTarget, camp.locations);
+    const validLoc = resolvedTarget
+      ? camp.locations.find((l) => l.id === resolvedTarget)
+      : undefined;
+    if (validLoc && c.locationId !== validLoc.id) {
+      c.locationId = validLoc.id;
       movedLocation = true;
-      const loc = camp.locations.find((l) => l.id === resolvedTarget)!;
-      pills.push({ text: `Moved: ${loc.name}`, tone: '' });
+      pills.push({ text: `Moved: ${validLoc.name}`, tone: '' });
     }
   }
 
@@ -2656,8 +2764,8 @@ export function applyStateDeltas(
     }
   }
 
-  // Hard sanitizer: protect rank/tier_label from Harm state strings
-  const HARM_STATE_LABEL_RE = /^(?:ok|scuffed|grazed|bruised|wounded|critical|down)$/i;
+  // Hard sanitizer: protect progression Rank from Harm/health words anywhere in the string
+  const HARM_STATE_LABEL_RE = /\b(ok|scuffed|grazed|bruised|wounded|critical|down|dead|injured)\b/i;
   const rawRankLabel = String(deltas.rank || deltas.tier_label || '').trim();
   if (rawRankLabel && !HARM_STATE_LABEL_RE.test(rawRankLabel)) {
     c.tier = rawRankLabel.slice(0, 60);

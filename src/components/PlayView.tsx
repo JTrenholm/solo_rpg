@@ -38,7 +38,7 @@ import {
   resolveD100Roll,
   rollDiceExpr,
 } from '../engine/rpgEngine';
-import type { Campaign, DisplayRoll } from '../engine/types';
+import type { Campaign, DisplayRoll, RealityCheckBannerState } from '../engine/types';
 import type { ActiveMoodInfo } from '../engine/worldAtmosphere';
 import { ClockPieSvg } from './ClockPieSvg';
 import { MarkdownText } from './MarkdownText';
@@ -55,6 +55,11 @@ interface Props {
   streamingText: string;
   streamingStatus: string;
   errorBanner: PlayErrorInfo | null;
+  realityCheck?: RealityCheckBannerState | null;
+  onDismissRealityCheck?: () => void;
+  onRealityEscape?: () => void;
+  onRealityDoSuggested?: (suggestedAction: string) => void;
+  onRealityEditAction?: (originalText: string) => void;
   moodInfo?: ActiveMoodInfo;
   showActionTray: boolean;
   onToggleActionTray: () => void;
@@ -93,6 +98,11 @@ export const PlayView: React.FC<Props> = ({
   streamingText,
   streamingStatus,
   errorBanner,
+  realityCheck,
+  onDismissRealityCheck,
+  onRealityEscape,
+  onRealityDoSuggested,
+  onRealityEditAction,
   moodInfo,
   showActionTray,
   onToggleActionTray,
@@ -1230,6 +1240,82 @@ export const PlayView: React.FC<Props> = ({
                 </button>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reality Check Banner (Layer 1 Pre-Flight & Layer 2 GM <<<BLOCK>>>) */}
+      {realityCheck && (
+        <div
+          id="reality-check-banner"
+          data-testid="reality-check-banner"
+          role="alert"
+          className="px-3 sm:px-4 py-2.5 bg-[#f59e0b]/12 border-t border-[#f59e0b]/45 shrink-0 min-w-0 w-full space-y-2"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertTriangle
+                className="w-4 h-4 text-[#f59e0b] shrink-0 mt-0.5"
+                aria-hidden="true"
+              />
+              <div className="min-w-0 space-y-0.5">
+                {realityCheck.kind === 'block' && (
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#fbbf24]">
+                    Reality Check
+                  </div>
+                )}
+                <p className="m-0 text-xs sm:text-[13px] text-[var(--text)] leading-snug break-words">
+                  {realityCheck.message}
+                </p>
+              </div>
+            </div>
+            {onDismissRealityCheck && (
+              <button
+                type="button"
+                data-testid="btn-reality-dismiss"
+                aria-label="Dismiss reality check"
+                onClick={onDismissRealityCheck}
+                className="w-7 h-7 rounded-lg flex items-center justify-center text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-alt)] cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 pl-6">
+            {realityCheck.kind === 'combat' && onRealityEscape && (
+              <button
+                type="button"
+                data-testid="btn-reality-escape"
+                disabled={isBusy}
+                onClick={onRealityEscape}
+                className="min-h-[34px] px-3 rounded-lg bg-[#f59e0b] text-[#0b0d11] text-xs font-semibold hover:opacity-90 disabled:opacity-40 cursor-pointer"
+              >
+                Attempt Desperate Escape
+              </button>
+            )}
+            {realityCheck.kind === 'block' &&
+              realityCheck.suggestedAction &&
+              onRealityDoSuggested && (
+                <button
+                  type="button"
+                  data-testid="btn-reality-suggested"
+                  disabled={isBusy}
+                  onClick={() => onRealityDoSuggested(realityCheck.suggestedAction!)}
+                  className="min-h-[34px] max-w-full px-3 py-1 rounded-lg bg-[#f59e0b] text-[#0b0d11] text-xs font-semibold hover:opacity-90 disabled:opacity-40 text-left whitespace-normal break-words cursor-pointer"
+                >
+                  Do: &ldquo;{realityCheck.suggestedAction}&rdquo;
+                </button>
+              )}
+            {onRealityEditAction && (
+              <button
+                type="button"
+                data-testid="btn-reality-edit"
+                onClick={() => onRealityEditAction(realityCheck.originalInput)}
+                className="min-h-[34px] px-3 rounded-lg bg-[var(--surface)] border border-[#f59e0b]/50 text-xs font-semibold text-[var(--text)] hover:border-[#f59e0b] cursor-pointer"
+              >
+                Edit Action
+              </button>
+            )}
           </div>
         </div>
       )}

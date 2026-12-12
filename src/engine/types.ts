@@ -426,10 +426,13 @@ export interface StateDeltas {
   local_threat_delta?: number;
   major_threat_delta?: number;
   time_minutes_elapsed?: number;
+  minutes_delta?: number;
   set_time?: string;
   advance_day?: boolean;
   location_id?: string;
+  moved_to?: string;
   transport_location_id?: string;
+  shop_offer?: ShopOffer | null;
   tier_label?: string;
   rank?: string;
   harm_tier?: number;
@@ -584,10 +587,23 @@ export interface AppSettings {
   worldMd: string;
 }
 
+export interface RealityBlock {
+  reason: string;
+  suggested_action?: string;
+}
+
+export interface RealityCheckBannerState {
+  kind: 'combat' | 'block';
+  message: string;
+  originalInput: string;
+  suggestedAction?: string;
+}
+
 export interface ParsedTurnOutput {
   narrative: string;
   pending_roll: PendingRoll | null;
   choices: string[];
   state_deltas: StateDeltas | null;
   shop_offer?: ShopOffer | null;
+  block?: RealityBlock | null;
 }

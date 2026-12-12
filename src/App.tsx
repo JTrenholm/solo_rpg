@@ -36,6 +36,7 @@ import {
 } from './engine/defaults';
 import {
   classifyApiError,
+  formatFallbackToast,
   MissingApiKeyError,
   requestCampaignBootstrap,
   requestChronicleCompress,
@@ -59,10 +60,12 @@ import {
   buildTurnRollReminder,
   buildWorldForgePrompt,
   captureBeforeTurnCheckpointMeta,
+  checkPreFlightRealityGate,
   CHRONICLE_COMPRESS_SYSTEM_PROMPT,
   clamp,
   clampNpcAttitude,
   createBeatCheckpoint,
+  DESPERATE_ESCAPE_PROMPT,
   detectActiveWorldTitle,
   detectRiskyPlayerAction,
   ensureCampaignFields,
@@ -112,6 +115,7 @@ import {
   type DisplayRoll,
   type GeminiModelId,
   type MoodLightingKey,
+  type RealityCheckBannerState,
   type SkillEntry,
   type ThemePalette,
 } from './engine/types';
@@ -162,6 +166,7 @@ export default function App() {
   const [streamingText, setStreamingText] = useState('');
   const [streamingStatus, setStreamingStatus] = useState('');
   const [errorBanner, setErrorBanner] = useState<PlayErrorInfo | null>(null);
+  const [realityCheck, setRealityCheck] = useState<RealityCheckBannerState | null>(null);
   const [creatorError, setCreatorError] = useState<string | null>(null);
   const lastFailedRef = useRef<{
     text: string;
@@ -436,6 +441,7 @@ export default function App() {
         isRoll?: boolean;
         displayRoll?: DisplayRoll;
         clearPendingRoll?: boolean;
+        forceEscape?: boolean;
         modelOverride?: GeminiModelId;
         baseCampaignOverride?: Campaign;
       }
@@ -452,6 +458,7 @@ export default function App() {
       const isRoll = Boolean(opts?.isRoll);
       const shouldClearPendingRoll = Boolean(opts?.clearPendingRoll ?? isRoll);
       setErrorBanner(null);
+      setRealityCheck(null);
       lastFailedRef.current = null;
 
       // Instant local slash commands
@@ -468,6 +475,16 @@ export default function App() {
           });
           return;
         }
+      }
+
+      // Layer 1: Instant Client-Side Pre-Flight Reality Gate (blocks impossible mid-combat actions before API call)
+      const preFlightBlock = checkPreFlightRealityGate(activeCamp, trimmed, {
+        isRoll,
+        forceEscape: opts?.forceEscape,
+      });
+      if (preFlightBlock) {
+        setRealityCheck(preFlightBlock);
+        return;
       }
 
       if (!hasApiKey()) {
@@ -566,7 +583,7 @@ export default function App() {
         const depth =
           settings.autoHighCombat && working.combat?.active ? 'MEDIUM' : settings.thinkingDepth;
 
-        const { rawText, usedModel, usedFallback, truncated } = await requestGmTurn({
+        const { rawText, usedModel, usedFallback, fallbackReason, truncated } = await requestGmTurn({
           systemInstruction: sysPrompt,
           messages,
           thinkingDepth: depth,
@@ -590,19 +607,40 @@ export default function App() {
           },
         });
         if (usedFallback) {
-          showToast('Primary model failed — fallback used', 'warn');
+          showToast(formatFallbackToast(fallbackReason, usedModel), 'warn');
         }
 
         const elapsedSec = ((performance.now() - t0) / 1000).toFixed(1);
         const parsed = parseGameplayOutput(rawText);
+
+        // Layer 2: GM Feasibility Gate (<<<BLOCK>>>) — remove blocked user turn so chat/memory stays clean
+        if (parsed.block) {
+          await persistCampaign(preSnapshot);
+          setRealityCheck({
+            kind: 'block',
+            message: parsed.block.reason,
+            originalInput: trimmed,
+            suggestedAction: parsed.block.suggested_action,
+          });
+          return;
+        }
+
         if (shouldClearPendingRoll) {
           working.pendingRoll = null;
         }
-        // Hard anti-auto-buy guardrail: if AI emitted a shop_offer, save activeShop and strip any negative currency1_delta / offered items_add
+        // Hard anti-auto-buy guardrail + Layer 3 combat shop lock
         let deltasToApply = parsed.state_deltas;
-        if (parsed.shop_offer && Array.isArray(parsed.shop_offer.items) && parsed.shop_offer.items.length > 0) {
+        const stillInCombat = Boolean(deltasToApply?.combat?.active ?? working.combat?.active);
+        if (
+          !stillInCombat &&
+          parsed.shop_offer &&
+          Array.isArray(parsed.shop_offer.items) &&
+          parsed.shop_offer.items.length > 0
+        ) {
           working.activeShop = parsed.shop_offer;
           deltasToApply = stripShopAutoBuyDeltas(deltasToApply, parsed.shop_offer);
+        } else if (stillInCombat) {
+          working.activeShop = null;
         }
         const beforeCheckpointMeta = captureBeforeTurnCheckpointMeta(working);
         const { pills, beats, gotMessage, diedCause } = applyStateDeltas(working, deltasToApply);
@@ -851,13 +889,13 @@ export default function App() {
         ).rulesMd;
 
         const sysPrompt = `You are a tabletop RPG campaign initializer. ${BOOTSTRAP_JSON_CONTRACT}\n\nWORLD CURRENCY & HUD GUIDE: Primary currency is ${parsedGuide.hudConfig.currency1Label} (${parsedGuide.hudConfig.currency1Symbol}), Secondary currency is ${parsedGuide.hudConfig.currency2Label} (${parsedGuide.hudConfig.currency2Symbol}), Local threat is ${parsedGuide.hudConfig.localThreatLabel}, Comms tab is ${parsedGuide.hudConfig.commsLabel}, Abilities tab is ${parsedGuide.hudConfig.abilitiesLabel || 'Abilities & Spells'}.\n\n--- RULES ---\n${trimClean(adaptedRules, 6000)}\n\n--- WORLD ---\n${trimClean(sourceWorldMd, 7000)}`;
-        const { rawText, usedModel, usedFallback } = await requestCampaignBootstrap(
+        const { rawText, usedModel, usedFallback, fallbackReason } = await requestCampaignBootstrap(
           sysPrompt,
           userPrompt,
           settings.selectedModel
         );
         if (usedFallback) {
-          showToast('Primary model failed — fallback used', 'warn');
+          showToast(formatFallbackToast(fallbackReason, usedModel), 'warn');
         }
         const data = safeParseJson<Record<string, unknown>>(rawText);
 
@@ -1373,6 +1411,7 @@ export default function App() {
           worldMd={activeWorldMd}
           onReturnPlay={() => setMobileTab('play')}
           onTravel={(locId) => {
+            if (campaign?.combat?.active) return;
             const target = campaign?.locations.find((l) => l.id === locId);
             if (!target) return;
             setMobileTab('play');
@@ -1588,6 +1627,20 @@ export default function App() {
                 streamingText={streamingText}
                 streamingStatus={streamingStatus}
                 errorBanner={errorBanner}
+                realityCheck={realityCheck}
+                onDismissRealityCheck={() => setRealityCheck(null)}
+                onRealityEscape={() => {
+                  setRealityCheck(null);
+                  void sendPlayerTurn(DESPERATE_ESCAPE_PROMPT, { forceEscape: true });
+                }}
+                onRealityDoSuggested={(suggestedAction) => {
+                  setRealityCheck(null);
+                  void sendPlayerTurn(suggestedAction);
+                }}
+                onRealityEditAction={(originalText) => {
+                  setRealityCheck(null);
+                  setPrefillInput({ text: originalText, seq: Date.now() });
+                }}
                 moodInfo={moodInfo}
                 showActionTray={settings.showActionTray}
                 onToggleActionTray={() => {

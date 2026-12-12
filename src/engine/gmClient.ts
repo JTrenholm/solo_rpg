@@ -27,6 +27,7 @@ export interface TurnResponse {
   usedModel: string;
   truncated: boolean;
   usedFallback?: boolean;
+  fallbackReason?: string;
 }
 
 function getBrowserAiClient(apiKeyOverride?: string): GoogleGenAI {
@@ -68,6 +69,35 @@ function isFallbackEligibleError(err: unknown): boolean {
   return /404|429|500|502|503|504|NOT_FOUND|RESOURCE_EXHAUSTED|UNAVAILABLE|high demand|overloaded|deadline|empty/i.test(
     raw
   );
+}
+
+export function extractErrorCodeOrReason(err: unknown): string {
+  const obj = err && typeof err === 'object' ? (err as { status?: unknown; code?: unknown; message?: unknown }) : null;
+  const numericStatus =
+    typeof obj?.status === 'number' && Number.isFinite(obj.status)
+      ? String(obj.status)
+      : typeof obj?.code === 'number' && Number.isFinite(obj.code)
+        ? String(obj.code)
+        : '';
+  const raw = err instanceof Error ? err.message : String(obj?.message ?? err ?? '');
+  const httpMatch = raw.match(/\b(400|401|403|404|408|429|500|502|503|504)\b/);
+  const statusMatch = raw.match(
+    /\b(RESOURCE_EXHAUSTED|UNAVAILABLE|NOT_FOUND|DEADLINE_EXCEEDED|INTERNAL|PERMISSION_DENIED|OVERLOADED)\b/i
+  );
+  const codePart = numericStatus || httpMatch?.[1] || '';
+  const labelPart = statusMatch?.[1]?.toUpperCase() || '';
+  if (codePart && labelPart) return `${codePart} ${labelPart}`;
+  if (codePart) return codePart;
+  if (labelPart) return labelPart;
+  if (/empty stream|empty primary|empty response/i.test(raw)) return 'empty response';
+  if (/quota|rate limit/i.test(raw)) return '429 quota';
+  const cleaned = raw.replace(/\s+/g, ' ').trim();
+  return cleaned ? cleaned.slice(0, 48) : 'API error';
+}
+
+export function formatFallbackToast(fallbackReason: string | undefined, fallbackModel: string): string {
+  const code = (fallbackReason || 'API error').trim();
+  return `Primary model error (${code}) — fell back to ${fallbackModel}`;
 }
 
 function delay(ms: number): Promise<void> {
@@ -179,10 +209,11 @@ async function generateWithFallback(
     if (!isFallbackEligibleError(firstErr) || fallback === primary) {
       throw new Error(formatClientApiError(firstErr));
     }
+    const reason = extractErrorCodeOrReason(firstErr);
     await delay(400);
     try {
       const fbRes = await callModel(fallback, 'LOW');
-      if (fbRes.rawText) return { ...fbRes, usedFallback: true };
+      if (fbRes.rawText) return { ...fbRes, usedFallback: true, fallbackReason: reason };
     } catch (fbErr) {
       throw new Error(formatClientApiError(fbErr));
     }
@@ -241,9 +272,12 @@ export async function requestGmTurn(req: TurnRequest): Promise<TurnResponse> {
         throw new Error('CANCELLED');
       }
       if (isFallbackEligibleError(primaryErr)) {
+        const reason = extractErrorCodeOrReason(primaryErr);
         try {
           const fbRes = await streamFromModel(fallback, 'LOW');
-          if (fbRes.rawText.trim()) return { ...fbRes, usedFallback: true };
+          if (fbRes.rawText.trim()) {
+            return { ...fbRes, usedFallback: true, fallbackReason: reason };
+          }
         } catch (fbErr) {
           if (fbErr instanceof Error && fbErr.message === 'CANCELLED') throw fbErr;
           throw new Error(formatClientApiError(fbErr));
@@ -271,7 +305,7 @@ export async function requestCampaignBootstrap(
   systemInstruction: string,
   prompt: string,
   model?: GeminiModelId
-): Promise<{ rawText: string; usedModel: string; usedFallback?: boolean }> {
+): Promise<{ rawText: string; usedModel: string; usedFallback?: boolean; fallbackReason?: string }> {
   const ai = getBrowserAiClient();
   const res = await generateWithFallback(ai, {
     contents: prompt,
@@ -283,7 +317,12 @@ export async function requestCampaignBootstrap(
   if (!res.rawText.trim()) {
     throw new Error('Campaign generator returned empty output.');
   }
-  return { rawText: res.rawText, usedModel: res.usedModel, usedFallback: res.usedFallback };
+  return {
+    rawText: res.rawText,
+    usedModel: res.usedModel,
+    usedFallback: res.usedFallback,
+    fallbackReason: res.fallbackReason,
+  };
 }
 
 export async function requestWorldAndRulesForge(
