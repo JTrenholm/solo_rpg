@@ -25,9 +25,29 @@ export interface TurnRequest {
 export interface TurnResponse {
   rawText: string;
   usedModel: string;
+  primaryModel?: string;
   truncated: boolean;
   usedFallback?: boolean;
   fallbackReason?: string;
+}
+
+export function resolveLivePrimaryModel(requestedModel?: GeminiModelId): GeminiModelId {
+  if (
+    requestedModel === 'gemini-4-hydrogen' ||
+    requestedModel === 'gemini-3.1-flash-lite' ||
+    requestedModel === 'gemini-4-argon'
+  ) {
+    return requestedModel;
+  }
+  const stored = loadSelectedModel();
+  if (
+    stored === 'gemini-4-hydrogen' ||
+    stored === 'gemini-3.1-flash-lite' ||
+    stored === 'gemini-4-argon'
+  ) {
+    return stored;
+  }
+  return PLAY_MODEL;
 }
 
 function getBrowserAiClient(apiKeyOverride?: string): GoogleGenAI {
@@ -72,17 +92,38 @@ function isFallbackEligibleError(err: unknown): boolean {
 }
 
 export function extractErrorCodeOrReason(err: unknown): string {
-  const obj = err && typeof err === 'object' ? (err as { status?: unknown; code?: unknown; message?: unknown }) : null;
-  const numericStatus =
+  const obj =
+    err && typeof err === 'object'
+      ? (err as {
+          status?: unknown;
+          statusCode?: unknown;
+          code?: unknown;
+          message?: unknown;
+          error?: { code?: unknown; status?: unknown; message?: unknown };
+        })
+      : null;
+  const rawNum =
     typeof obj?.status === 'number' && Number.isFinite(obj.status)
-      ? String(obj.status)
-      : typeof obj?.code === 'number' && Number.isFinite(obj.code)
-        ? String(obj.code)
-        : '';
-  const raw = err instanceof Error ? err.message : String(obj?.message ?? err ?? '');
+      ? obj.status
+      : typeof obj?.statusCode === 'number' && Number.isFinite(obj.statusCode)
+        ? obj.statusCode
+        : typeof obj?.code === 'number' && Number.isFinite(obj.code)
+          ? obj.code
+          : typeof obj?.error?.code === 'number' && Number.isFinite(obj.error.code)
+            ? obj.error.code
+            : null;
+  const numericStatus = rawNum !== null ? String(rawNum) : '';
+  const nestedStatus = typeof obj?.error?.status === 'string' ? obj.error.status : '';
+  const raw = [
+    err instanceof Error ? err.message : String(obj?.message ?? err ?? ''),
+    nestedStatus,
+    typeof obj?.error?.message === 'string' ? obj.error.message : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
   const httpMatch = raw.match(/\b(400|401|403|404|408|429|500|502|503|504)\b/);
   const statusMatch = raw.match(
-    /\b(RESOURCE_EXHAUSTED|UNAVAILABLE|NOT_FOUND|DEADLINE_EXCEEDED|INTERNAL|PERMISSION_DENIED|OVERLOADED)\b/i
+    /\b(RESOURCE_EXHAUSTED|UNAVAILABLE|NOT_FOUND|DEADLINE_EXCEEDED|INTERNAL|PERMISSION_DENIED|OVERLOADED|INVALID_ARGUMENT)\b/i
   );
   const codePart = numericStatus || httpMatch?.[1] || '';
   const labelPart = statusMatch?.[1]?.toUpperCase() || '';
@@ -92,11 +133,18 @@ export function extractErrorCodeOrReason(err: unknown): string {
   if (/empty stream|empty primary|empty response/i.test(raw)) return 'empty response';
   if (/quota|rate limit/i.test(raw)) return '429 quota';
   const cleaned = raw.replace(/\s+/g, ' ').trim();
-  return cleaned ? cleaned.slice(0, 48) : 'API error';
+  return cleaned ? cleaned.slice(0, 64) : 'API error';
 }
 
-export function formatFallbackToast(fallbackReason: string | undefined, fallbackModel: string): string {
+export function formatFallbackToast(
+  fallbackReason: string | undefined,
+  fallbackModel: string,
+  primaryModel?: string
+): string {
   const code = (fallbackReason || 'API error').trim();
+  if (primaryModel && primaryModel.trim()) {
+    return `Primary model ${primaryModel.trim()} error (${code}) — fell back to ${fallbackModel}`;
+  }
   return `Primary model error (${code}) — fell back to ${fallbackModel}`;
 }
 
@@ -173,7 +221,7 @@ async function generateWithFallback(
     fallbackModel?: GeminiModelId;
   }
 ): Promise<TurnResponse> {
-  const primary = opts.primaryModel || loadSelectedModel() || PLAY_MODEL;
+  const primary = resolveLivePrimaryModel(opts.primaryModel);
   const fallback = opts.fallbackModel || (primary === MEMORY_MODEL ? PLAY_MODEL : MEMORY_MODEL);
 
   const callModel = async (model: string, depth: ThinkingDepth | 'OFF'): Promise<TurnResponse> => {
@@ -198,7 +246,7 @@ async function generateWithFallback(
     });
     const rawText = (response.text || '').trim();
     const truncated = response.candidates?.[0]?.finishReason === 'MAX_TOKENS';
-    return { rawText, usedModel: model, truncated };
+    return { rawText, usedModel: model, primaryModel: primary, truncated };
   };
 
   try {
@@ -210,10 +258,18 @@ async function generateWithFallback(
       throw new Error(formatClientApiError(firstErr));
     }
     const reason = extractErrorCodeOrReason(firstErr);
+    console.error('[Solo Engine] Primary model failed — falling back:', {
+      primary,
+      fallback,
+      reason,
+      error: firstErr,
+    });
     await delay(400);
     try {
       const fbRes = await callModel(fallback, 'LOW');
-      if (fbRes.rawText) return { ...fbRes, usedFallback: true, fallbackReason: reason };
+      if (fbRes.rawText) {
+        return { ...fbRes, primaryModel: primary, usedFallback: true, fallbackReason: reason };
+      }
     } catch (fbErr) {
       throw new Error(formatClientApiError(fbErr));
     }
@@ -228,7 +284,7 @@ export async function requestGmTurn(req: TurnRequest): Promise<TurnResponse> {
     throw new Error('Messages cannot be empty.');
   }
 
-  const primary = req.model || loadSelectedModel() || PLAY_MODEL;
+  const primary = resolveLivePrimaryModel(req.model);
   const fallback: GeminiModelId = primary === MEMORY_MODEL ? PLAY_MODEL : MEMORY_MODEL;
 
   if (req.stream) {
@@ -257,7 +313,7 @@ export async function requestGmTurn(req: TurnRequest): Promise<TurnResponse> {
           req.onStreamText?.(fullText);
         }
       }
-      return { rawText: fullText, usedModel: model, truncated };
+      return { rawText: fullText, usedModel: model, primaryModel: primary, truncated };
     };
 
     try {
@@ -273,10 +329,16 @@ export async function requestGmTurn(req: TurnRequest): Promise<TurnResponse> {
       }
       if (isFallbackEligibleError(primaryErr)) {
         const reason = extractErrorCodeOrReason(primaryErr);
+        console.error('[Solo Engine] Primary stream model failed — falling back:', {
+          primary,
+          fallback,
+          reason,
+          error: primaryErr,
+        });
         try {
           const fbRes = await streamFromModel(fallback, 'LOW');
           if (fbRes.rawText.trim()) {
-            return { ...fbRes, usedFallback: true, fallbackReason: reason };
+            return { ...fbRes, primaryModel: primary, usedFallback: true, fallbackReason: reason };
           }
         } catch (fbErr) {
           if (fbErr instanceof Error && fbErr.message === 'CANCELLED') throw fbErr;
@@ -305,14 +367,21 @@ export async function requestCampaignBootstrap(
   systemInstruction: string,
   prompt: string,
   model?: GeminiModelId
-): Promise<{ rawText: string; usedModel: string; usedFallback?: boolean; fallbackReason?: string }> {
+): Promise<{
+  rawText: string;
+  usedModel: string;
+  primaryModel?: string;
+  usedFallback?: boolean;
+  fallbackReason?: string;
+}> {
   const ai = getBrowserAiClient();
+  const primary = resolveLivePrimaryModel(model);
   const res = await generateWithFallback(ai, {
     contents: prompt,
     systemInstruction,
     thinkingDepth: 'LOW',
     responseMimeType: 'application/json',
-    primaryModel: model || loadSelectedModel() || PLAY_MODEL,
+    primaryModel: primary,
   });
   if (!res.rawText.trim()) {
     throw new Error('Campaign generator returned empty output.');
@@ -320,6 +389,7 @@ export async function requestCampaignBootstrap(
   return {
     rawText: res.rawText,
     usedModel: res.usedModel,
+    primaryModel: res.primaryModel || primary,
     usedFallback: res.usedFallback,
     fallbackReason: res.fallbackReason,
   };
@@ -338,7 +408,7 @@ export async function requestWorldAndRulesForge(
     responseMimeType: 'application/json',
     maxOutputTokens: 3072,
     temperature: 0.8,
-    primaryModel: model || loadSelectedModel() || PLAY_MODEL,
+    primaryModel: resolveLivePrimaryModel(model),
   });
   if (!res.rawText.trim()) {
     throw new Error('World Forge returned empty output.');
@@ -371,12 +441,20 @@ export async function testGeminiApiKey(
 ): Promise<{ ok: boolean; model?: string; message: string }> {
   try {
     const ai = getBrowserAiClient(candidateKey);
+    const primary = resolveLivePrimaryModel(model);
     const res = await generateWithFallback(ai, {
       contents: 'Reply with OK.',
       systemInstruction: 'Respond with the single word OK.',
       thinkingDepth: 'LOW',
-      primaryModel: model || loadSelectedModel() || PLAY_MODEL,
+      primaryModel: primary,
     });
+    if (res.usedFallback) {
+      return {
+        ok: true,
+        model: res.usedModel,
+        message: `Fallback active (${res.usedModel}) — primary ${primary} failed: ${res.fallbackReason || 'API error'}`,
+      };
+    }
     return {
       ok: true,
       model: res.usedModel,

@@ -34,6 +34,7 @@ import {
   formatMoney,
   getDaylightMeta,
   hasBoardNotification,
+  isCombatSkillName,
   isShopItemRepeatable,
   resolveD100Roll,
   rollDiceExpr,
@@ -58,6 +59,8 @@ interface Props {
   realityCheck?: RealityCheckBannerState | null;
   onDismissRealityCheck?: () => void;
   onRealityEscape?: () => void;
+  onRealityFindShelter?: () => void;
+  onRealityTravel?: (locId: string, locName: string) => void;
   onRealityDoSuggested?: (suggestedAction: string) => void;
   onRealityEditAction?: (originalText: string) => void;
   moodInfo?: ActiveMoodInfo;
@@ -101,6 +104,8 @@ export const PlayView: React.FC<Props> = ({
   realityCheck,
   onDismissRealityCheck,
   onRealityEscape,
+  onRealityFindShelter,
+  onRealityTravel,
   onRealityDoSuggested,
   onRealityEditAction,
   moodInfo,
@@ -307,7 +312,7 @@ export const PlayView: React.FC<Props> = ({
     const roll = Math.floor(Math.random() * 100) + 1;
     const tens = roll === 100 ? '00' : String(Math.floor(roll / 10) * 10).padStart(2, '0');
     const ones = roll === 100 ? '0' : String(roll % 10);
-    const combatActive = Boolean(campaign.combat?.active);
+    const combatActive = Boolean(campaign.combat?.active) || isCombatSkillName(pr.skill);
     const verdict = resolveD100Roll(pr.skill, pr.target_pct, roll, { combatActive });
     const tone: VirtualDiceSpec['accentTone'] =
       verdict.tone === 'success' ? 'success' : verdict.tone === 'danger' ? 'danger' : 'primary';
@@ -1290,9 +1295,49 @@ export const PlayView: React.FC<Props> = ({
                 onClick={onRealityEscape}
                 className="min-h-[34px] px-3 rounded-lg bg-[#f59e0b] text-[#0b0d11] text-xs font-semibold hover:opacity-90 disabled:opacity-40 cursor-pointer"
               >
-                Attempt Desperate Escape
+                {realityCheck.primaryButtonLabel || 'Attempt Desperate Escape'}
               </button>
             )}
+            {realityCheck.kind === 'unsafe_rest' && onRealityFindShelter && (
+              <button
+                type="button"
+                data-testid="btn-reality-shelter"
+                disabled={isBusy}
+                onClick={onRealityFindShelter}
+                className="min-h-[34px] px-3 rounded-lg bg-[#f59e0b] text-[#0b0d11] text-xs font-semibold hover:opacity-90 disabled:opacity-40 cursor-pointer"
+              >
+                {realityCheck.primaryButtonLabel || 'Attempt to Escape / Find Shelter'}
+              </button>
+            )}
+            {realityCheck.kind === 'absent_npc' &&
+              realityCheck.travelTargetId &&
+              realityCheck.travelTargetName &&
+              onRealityTravel && (
+                <button
+                  type="button"
+                  data-testid="btn-reality-travel"
+                  disabled={isBusy}
+                  onClick={() =>
+                    onRealityTravel(realityCheck.travelTargetId!, realityCheck.travelTargetName!)
+                  }
+                  className="min-h-[34px] px-3 rounded-lg bg-[#f59e0b] text-[#0b0d11] text-xs font-semibold hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                >
+                  {realityCheck.primaryButtonLabel || `Travel to ${realityCheck.travelTargetName}`}
+                </button>
+              )}
+            {realityCheck.kind === 'empty_ammo' &&
+              realityCheck.suggestedAction &&
+              onRealityDoSuggested && (
+                <button
+                  type="button"
+                  data-testid="btn-reality-reload"
+                  disabled={isBusy}
+                  onClick={() => onRealityDoSuggested(realityCheck.suggestedAction!)}
+                  className="min-h-[34px] px-3 rounded-lg bg-[#f59e0b] text-[#0b0d11] text-xs font-semibold hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                >
+                  {realityCheck.primaryButtonLabel || 'Reload Weapon'}
+                </button>
+              )}
             {realityCheck.kind === 'block' &&
               realityCheck.suggestedAction &&
               onRealityDoSuggested && (

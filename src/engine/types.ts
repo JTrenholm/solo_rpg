@@ -593,10 +593,13 @@ export interface RealityBlock {
 }
 
 export interface RealityCheckBannerState {
-  kind: 'combat' | 'block';
+  kind: 'combat' | 'unsafe_rest' | 'absent_npc' | 'empty_ammo' | 'block';
   message: string;
   originalInput: string;
   suggestedAction?: string;
+  primaryButtonLabel?: string;
+  travelTargetId?: string;
+  travelTargetName?: string;
 }
 
 export interface ParsedTurnOutput {

@@ -42,12 +42,14 @@ import {
   requestChronicleCompress,
   requestGmTurn,
   requestWorldAndRulesForge,
+  resolveLivePrimaryModel,
   type PlayErrorInfo,
 } from './engine/gmClient';
 import {
   applyCustomSkillsOverride,
   applyLegacyWorldToCampaign,
   applyStateDeltas,
+  autoEngageCombat,
   BOOTSTRAP_JSON_CONTRACT,
   buildCanonCheckPrompt,
   buildChronicleCompressPrompt,
@@ -55,6 +57,7 @@ import {
   buildCustomSkillsBootstrapBlock,
   buildEmptyCampaign,
   buildLegacyBootstrapNote,
+  buildRealityAnchorBlock,
   buildSlashCommandResponse,
   buildStaticSystemPrompt,
   buildTurnRollReminder,
@@ -71,9 +74,11 @@ import {
   ensureCampaignFields,
   extractExtraWorldSnippet,
   extractStreamingProse,
+  FIND_SHELTER_PROMPT,
   formatClock,
   formatMoney,
   getDaylightMeta,
+  isCombatSkillName,
   maybeCaptureAutoCheckpoints,
   normalizeAbilityEntry,
   normalizeDirectorBoard,
@@ -194,14 +199,21 @@ export default function App() {
     onConfirm: () => void;
   } | null>(null);
 
-  const [toastState, setToastState] = useState<{ msg: string; tone: 'default' | 'warn' } | null>(null);
+  const [toastState, setToastState] = useState<{
+    msg: string;
+    tone: 'default' | 'warn' | 'error';
+  } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  const showToast = useCallback((msg: string, tone: 'default' | 'warn' = 'default') => {
-    setToastState({ msg, tone });
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToastState(null), tone === 'warn' ? 5200 : 3600);
-  }, []);
+  const showToast = useCallback(
+    (msg: string, tone: 'default' | 'warn' | 'error' = 'default') => {
+      setToastState({ msg, tone });
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      const durationMs = tone === 'error' ? 7200 : tone === 'warn' ? 5200 : 3600;
+      toastTimerRef.current = window.setTimeout(() => setToastState(null), durationMs);
+    },
+    []
+  );
 
   const campaign = activeSlotId ? slots[activeSlotId] || null : null;
 
@@ -506,7 +518,12 @@ export default function App() {
       working.undoStack.push(undoEntry);
       if (working.undoStack.length > 10) working.undoStack.shift();
 
+      const resolvedRollSkill = isRoll ? opts?.displayRoll?.skill : undefined;
       if (isRoll && opts?.displayRoll) {
+        // Deterministic Auto-Engage Combat when a combat Roll Lock resolves
+        if (isCombatSkillName(opts.displayRoll.skill)) {
+          autoEngageCombat(working);
+        }
         // Do NOT clear working.pendingRoll yet — clear only after requestGmTurn succeeds
         working.chat.push({
           id: uid('r'),
@@ -569,45 +586,51 @@ export default function App() {
         });
 
         const canonNote = isCanonCheck ? trimmed.replace(/^\/canon_check\s*/i, '').trim() : '';
+        const realityAnchor = buildRealityAnchorBlock(working);
         const finalUserMsg = isCanonCheck
           ? `LIVE_STATE:${liveJson}\n\n${buildCanonCheckPrompt(
               working,
               canonNote,
               working.worldMd || settings.worldMd
             )}\n\n${rollReminder}`
-          : `LIVE_STATE:${liveJson}${chronTxt}${loreTxt}${extraTxt}\n\nPLAYER_INPUT:\n${trimmed}\n\n${rollReminder}`;
+          : `LIVE_STATE:${liveJson}${chronTxt}${loreTxt}${extraTxt}\n\n${realityAnchor}\n\nPLAYER_INPUT:\n${trimmed}\n\n${rollReminder}`;
         const messages = isCanonCheck
           ? [{ role: 'user' as const, text: finalUserMsg }]
           : [...history, { role: 'user' as const, text: finalUserMsg }];
 
         const depth =
           settings.autoHighCombat && working.combat?.active ? 'MEDIUM' : settings.thinkingDepth;
+        const primaryModelToUse = opts?.modelOverride || resolveLivePrimaryModel(settings.selectedModel);
 
-        const { rawText, usedModel, usedFallback, fallbackReason, truncated } = await requestGmTurn({
-          systemInstruction: sysPrompt,
-          messages,
-          thinkingDepth: depth,
-          model: opts?.modelOverride || settings.selectedModel,
-          stream: settings.streamEnabled,
-          signal: ctrl.signal,
-          onStreamText: (buf) => {
-            const { prose, inStateBlock, isThinking, isCheckingRoll } = extractStreamingProse(buf);
-            if (isThinking && !prose) {
-              setStreamingStatus('GM is thinking...');
-              return;
-            }
-            if (isCheckingRoll && !prose) {
-              setStreamingStatus('calculating odds...');
-              return;
-            }
-            if (prose) {
-              setStreamingText(prose);
-              setStreamingStatus(inStateBlock ? 'updating state...' : 'streaming...');
-            }
-          },
-        });
+        const { rawText, usedModel, primaryModel, usedFallback, fallbackReason, truncated } =
+          await requestGmTurn({
+            systemInstruction: sysPrompt,
+            messages,
+            thinkingDepth: depth,
+            model: primaryModelToUse,
+            stream: settings.streamEnabled,
+            signal: ctrl.signal,
+            onStreamText: (buf) => {
+              const { prose, inStateBlock, isThinking, isCheckingRoll } = extractStreamingProse(buf);
+              if (isThinking && !prose) {
+                setStreamingStatus('GM is thinking...');
+                return;
+              }
+              if (isCheckingRoll && !prose) {
+                setStreamingStatus('calculating odds...');
+                return;
+              }
+              if (prose) {
+                setStreamingText(prose);
+                setStreamingStatus(inStateBlock ? 'updating state...' : 'streaming...');
+              }
+            },
+          });
         if (usedFallback) {
-          showToast(formatFallbackToast(fallbackReason, usedModel), 'warn');
+          showToast(
+            formatFallbackToast(fallbackReason, usedModel, primaryModel || primaryModelToUse),
+            'error'
+          );
         }
 
         const elapsedSec = ((performance.now() - t0) / 1000).toFixed(1);
@@ -630,7 +653,11 @@ export default function App() {
         }
         // Hard anti-auto-buy guardrail + Layer 3 combat shop lock
         let deltasToApply = parsed.state_deltas;
-        const stillInCombat = Boolean(deltasToApply?.combat?.active ?? working.combat?.active);
+        const explicitCombatEnd = deltasToApply?.combat?.active === false;
+        const stillInCombat = explicitCombatEnd
+          ? false
+          : Boolean(deltasToApply?.combat?.active ?? working.combat?.active) ||
+            Boolean(resolvedRollSkill && isCombatSkillName(resolvedRollSkill));
         if (
           !stillInCombat &&
           parsed.shop_offer &&
@@ -643,7 +670,10 @@ export default function App() {
           working.activeShop = null;
         }
         const beforeCheckpointMeta = captureBeforeTurnCheckpointMeta(working);
-        const { pills, beats, gotMessage, diedCause } = applyStateDeltas(working, deltasToApply);
+        const { pills, beats, gotMessage, diedCause } = applyStateDeltas(working, deltasToApply, {
+          prose: parsed.narrative,
+          resolvedRollSkill,
+        });
 
         if (gotMessage) {
           playSound('ping', settings.soundEnabled);
@@ -889,13 +919,14 @@ export default function App() {
         ).rulesMd;
 
         const sysPrompt = `You are a tabletop RPG campaign initializer. ${BOOTSTRAP_JSON_CONTRACT}\n\nWORLD CURRENCY & HUD GUIDE: Primary currency is ${parsedGuide.hudConfig.currency1Label} (${parsedGuide.hudConfig.currency1Symbol}), Secondary currency is ${parsedGuide.hudConfig.currency2Label} (${parsedGuide.hudConfig.currency2Symbol}), Local threat is ${parsedGuide.hudConfig.localThreatLabel}, Comms tab is ${parsedGuide.hudConfig.commsLabel}, Abilities tab is ${parsedGuide.hudConfig.abilitiesLabel || 'Abilities & Spells'}.\n\n--- RULES ---\n${trimClean(adaptedRules, 6000)}\n\n--- WORLD ---\n${trimClean(sourceWorldMd, 7000)}`;
-        const { rawText, usedModel, usedFallback, fallbackReason } = await requestCampaignBootstrap(
-          sysPrompt,
-          userPrompt,
-          settings.selectedModel
-        );
+        const bootstrapPrimaryModel = resolveLivePrimaryModel(settings.selectedModel);
+        const { rawText, usedModel, primaryModel, usedFallback, fallbackReason } =
+          await requestCampaignBootstrap(sysPrompt, userPrompt, bootstrapPrimaryModel);
         if (usedFallback) {
-          showToast(formatFallbackToast(fallbackReason, usedModel), 'warn');
+          showToast(
+            formatFallbackToast(fallbackReason, usedModel, primaryModel || bootstrapPrimaryModel),
+            'error'
+          );
         }
         const data = safeParseJson<Record<string, unknown>>(rawText);
 
@@ -1633,6 +1664,18 @@ export default function App() {
                   setRealityCheck(null);
                   void sendPlayerTurn(DESPERATE_ESCAPE_PROMPT, { forceEscape: true });
                 }}
+                onRealityFindShelter={() => {
+                  setRealityCheck(null);
+                  void sendPlayerTurn(
+                    campaign?.combat?.active ? DESPERATE_ESCAPE_PROMPT : FIND_SHELTER_PROMPT,
+                    { forceEscape: true }
+                  );
+                }}
+                onRealityTravel={(_locId, locName) => {
+                  if (campaign?.combat?.active) return;
+                  setRealityCheck(null);
+                  void sendPlayerTurn(`I travel to ${locName}.`);
+                }}
                 onRealityDoSuggested={(suggestedAction) => {
                   setRealityCheck(null);
                   void sendPlayerTurn(suggestedAction);
@@ -2037,13 +2080,15 @@ export default function App() {
       {/* Toast Notification */}
       {toastState && (
         <div
-          role="status"
+          role={toastState.tone === 'error' ? 'alert' : 'status'}
           data-testid="toast-banner"
           data-tone={toastState.tone}
           className={`fixed bottom-16 lg:bottom-5 left-1/2 -translate-x-1/2 z-[100] max-w-[90vw] px-4 py-2 rounded-xl text-xs font-semibold shadow-xl text-center pointer-events-none border ${
-            toastState.tone === 'warn'
-              ? 'bg-amber-950/95 border-amber-400 text-amber-100'
-              : 'bg-[var(--surface-elev)] border-[var(--accent)] text-[var(--text)]'
+            toastState.tone === 'error'
+              ? 'bg-red-950/95 border-red-500 text-red-100'
+              : toastState.tone === 'warn'
+                ? 'bg-amber-950/95 border-amber-400 text-amber-100'
+                : 'bg-[var(--surface-elev)] border-[var(--accent)] text-[var(--text)]'
           }`}
         >
           {toastState.msg}

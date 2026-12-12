@@ -857,11 +857,136 @@ export function buildTurnRollReminder(opts: {
   return `[SCRATCHPAD + DECIDE FIRST: Begin with <<<THINK>>> (Step 0 Feasibility + 4 brief lines: Echo, Subtext, World, Edge) <<<END_THINK>>> then immediately <<<BLOCK>>>{"reason":"...","suggested_action":"..."}<<<END_BLOCK>>> if impossible right now, OR <<<ROLL>>>{...}<<<PROSE>>> if the player's action involves real risk of failure (freezing in 2 sentences right BEFORE impact with choices: []), OR <<<PROSE>>> if safe/conversational—narrate ONLY the world/NPC reaction in ${povNote} without puppeteering the player, close on a concrete tension detail, and end with <<<STATE>>>...<<<END>>>.]`;
 }
 
+export const COMBAT_SKILL_RE =
+  /\b(blades?|cqc|firearms?|flintlock|ranged|brawl|fight|fighting|attack|combat|melee)\b/i;
+
+export function isCombatSkillName(skillName: string | null | undefined): boolean {
+  return COMBAT_SKILL_RE.test(String(skillName || ''));
+}
+
+export function autoEngageCombat(camp: Campaign): void {
+  if (camp.status !== 'ALIVE') return;
+  if (!camp.combat || typeof camp.combat !== 'object') {
+    camp.combat = {
+      active: true,
+      range: 'Close',
+      cover: 'Exposed',
+      playerCover: 'Exposed',
+      environment: '',
+      enemies: [],
+    };
+    return;
+  }
+  camp.combat.active = true;
+  const cov = (camp.combat.playerCover || camp.combat.cover || '').trim() || 'Exposed';
+  camp.combat.playerCover = cov;
+  camp.combat.cover = cov;
+  if (!camp.combat.range || !camp.combat.range.trim()) {
+    camp.combat.range = 'Close';
+  }
+}
+
+export const UNSAFE_SLEEP_RE =
+  /\b(go to sleep|sleep until|sleep for|go back to sleep|take a nap|rest until|camp for the night)\b/i;
+
 export const IMPOSSIBLE_IN_COMBAT_RE =
-  /\b(go to sleep|sleep until|go back to sleep|take a nap|rest until|camp for the night|head home|run home|go home and sleep|go back home|fast travel|visit the shop)\b/i;
+  /\b(go to sleep|sleep until|sleep for|go back to sleep|take a nap|rest until|camp for the night|head home|run home|go home and sleep|go back home|fast travel|visit the shop)\b/i;
+
+export const PROSE_REFUSES_SLEEP_RE =
+  /\b(cannot sleep|can't sleep|to sleep here|invite the gallows|too dangerous to rest|patrol is right outside|no safe place to sleep|impossible to sleep|cannot rest here|can't rest here)\b/i;
 
 export const DESPERATE_ESCAPE_PROMPT =
   'I attempt to disengage from combat and break away toward the nearest exit.';
+
+export const FIND_SHELTER_PROMPT =
+  'I attempt to slip away from danger and find a secure shelter or safe route out.';
+
+const TRAVEL_INTENT_RE =
+  /\b(head to|go to|walk to|travel to|find|journey to|ride to|return to)\b/i;
+
+const FIRE_WEAPON_RE =
+  /\b(fire|firing|shoot|shooting|blast|snipe|discharge|pull the trigger)\b/i;
+
+const RELOAD_OR_NEGATE_RE =
+  /\b(reload|reloading|load|loading|switch|swap|holster|stow|drop|don't|do not|never)\b/i;
+
+const NPC_TITLE_STOP_WORDS = new Set([
+  'doctor',
+  'captain',
+  'detective',
+  'brother',
+  'sister',
+  'father',
+  'mother',
+  'master',
+  'guard',
+  'scout',
+  'smith',
+  'merchant',
+  'innkeeper',
+  'sergeant',
+  'lieutenant',
+  'inspector',
+  'constable',
+  'warden',
+  'lady',
+  'lord',
+]);
+
+const WEAPON_GENERIC_STOP_WORDS = new Set([
+  'good',
+  'rusty',
+  'iron',
+  'steel',
+  'small',
+  'large',
+  'heavy',
+  'light',
+  'worn',
+  'spare',
+  'minor',
+  'brass',
+  'silver',
+  'black',
+  'notched',
+  'studded',
+  'standard',
+  'simple',
+  'basic',
+  'short',
+  'long',
+  'loaded',
+  'empty',
+]);
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function getDistinctiveTokens(label: string, stopWords: Set<string>): string[] {
+  return String(label || '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((tok) => tok.length >= 4 && !stopWords.has(tok));
+}
+
+function doesTextAddressNpc(trimmed: string, candidateNames: string[]): boolean {
+  for (const cand of candidateNames) {
+    const escaped = escapeRegExp(cand);
+    const reForward = new RegExp(
+      `\\b(buy|pay|slide|hand|give|ask|talk to|speak to|shoot|stab|attack)\\b[^.!?\\n]*\\b${escaped}\\b`,
+      'i'
+    );
+    const reReverse = new RegExp(
+      `\\b${escaped}\\b[^.!?\\n]*\\b(buy|sell|heal|fix|forge|counter)\\b`,
+      'i'
+    );
+    if (reForward.test(trimmed) || reReverse.test(trimmed)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function getActiveCombatEnemyNames(camp: Campaign): string {
   const enemies = Array.isArray(camp.combat?.enemies) ? camp.combat.enemies : [];
@@ -893,15 +1018,209 @@ export function checkPreFlightRealityGate(
   if (trimmed.startsWith('/')) return null;
   if (/^\[(D100|DICE|ORACLE)\s+ROLL\s+RESOLVED\]/i.test(trimmed)) return null;
 
-  if (camp.combat?.active === true && IMPOSSIBLE_IN_COMBAT_RE.test(trimmed)) {
+  const curLoc = (camp.locations || []).find((l) => l.id === camp.character?.locationId) || null;
+  const locName = curLoc?.name || camp.worldName || 'this location';
+  const locThreat = curLoc?.threat ?? 0;
+  const threatLocal = clamp(toFiniteInt(camp.character?.localThreat) ?? 0, 0, 5);
+  const inCombat = camp.combat?.active === true;
+
+  // Guard A: Unsafe Rest / Sleep (works both in combat AND out of combat under high threat/alert)
+  if (UNSAFE_SLEEP_RE.test(trimmed) && (inCombat || (locThreat > 0 && threatLocal >= 2))) {
+    return {
+      kind: 'unsafe_rest',
+      message: `You can't safely sleep at ${locName} while Watch/Alert is ${threatLocal}/5${
+        inCombat ? ' and combat is active' : ''
+      }.`,
+      originalInput: trimmed,
+      primaryButtonLabel: 'Attempt to Escape / Find Shelter',
+    };
+  }
+
+  // Existing Combat Guard: shopping, fast-traveling, or heading home mid-combat
+  if (inCombat && IMPOSSIBLE_IN_COMBAT_RE.test(trimmed)) {
     const activeEnemyNames = getActiveCombatEnemyNames(camp);
     return {
       kind: 'combat',
       message: `⚔ Active Combat: You can't rest, shop, or head home while engaged with ${activeEnemyNames}. You must disengage/escape or end the fight first.`,
       originalInput: trimmed,
+      primaryButtonLabel: 'Attempt Desperate Escape',
     };
   }
+
+  // Guard B: Absent NPC Interaction Guard (living NPC located at another node, no travel verb)
+  if (!TRAVEL_INTENT_RE.test(trimmed) && Array.isArray(camp.npcs) && camp.npcs.length > 0) {
+    const knownElsewhereLower = new Set<string>();
+    for (const npc of camp.npcs) {
+      if (isNpcAlive(npc) && npc.locationId && npc.locationId !== camp.character?.locationId) {
+        knownElsewhereLower.add(npc.name.trim().toLowerCase());
+      }
+    }
+    const presentTokens = new Set<string>();
+    for (const pName of camp.sceneState?.presentNpcs || []) {
+      const pLower = pName.trim().toLowerCase();
+      if (knownElsewhereLower.has(pLower)) continue;
+      presentTokens.add(pLower);
+      for (const tok of getDistinctiveTokens(pName, NPC_TITLE_STOP_WORDS)) {
+        presentTokens.add(tok);
+      }
+    }
+    for (const npc of camp.npcs) {
+      if (isNpcAlive(npc) && npc.locationId && npc.locationId === camp.character?.locationId) {
+        presentTokens.add(npc.name.trim().toLowerCase());
+        for (const tok of getDistinctiveTokens(npc.name, NPC_TITLE_STOP_WORDS)) {
+          presentTokens.add(tok);
+        }
+      }
+    }
+
+    for (const npc of camp.npcs) {
+      if (!isNpcAlive(npc)) continue;
+      if (!npc.locationId || npc.locationId === camp.character?.locationId) continue;
+      const fullLower = npc.name.trim().toLowerCase();
+      if (!fullLower) continue;
+      const candidateNames = [npc.name.trim()];
+      for (const tok of getDistinctiveTokens(npc.name, NPC_TITLE_STOP_WORDS)) {
+        if (!presentTokens.has(tok)) {
+          candidateNames.push(tok);
+        }
+      }
+      if (doesTextAddressNpc(trimmed, candidateNames)) {
+        const npcLoc = (camp.locations || []).find((l) => l.id === npc.locationId) || null;
+        const npcLocName = npcLoc?.name || npc.location || npc.locationId;
+        const canTravel =
+          !inCombat &&
+          Boolean(curLoc && npcLoc && (curLoc.connections || []).includes(npcLoc.id));
+        return {
+          kind: 'absent_npc',
+          message: `${npc.name} isn't here — they were last known at ${npcLocName}, while you're at ${locName}.`,
+          originalInput: trimmed,
+          ...(canTravel && npcLoc
+            ? {
+                primaryButtonLabel: `Travel to ${npcLoc.name}`,
+                travelTargetId: npcLoc.id,
+                travelTargetName: npcLoc.name,
+              }
+            : {}),
+        };
+      }
+    }
+  }
+
+  // Guard C: Empty Ammo Guard (firing/shooting a weapon in inventory with ammo === 0)
+  if (
+    FIRE_WEAPON_RE.test(trimmed) &&
+    !RELOAD_OR_NEGATE_RE.test(trimmed) &&
+    Array.isArray(camp.inventory) &&
+    camp.inventory.length > 0
+  ) {
+    const ammoItems = camp.inventory.filter(
+      (it) => typeof it.ammo === 'number' && typeof it.maxAmmo === 'number' && it.maxAmmo > 0
+    );
+    const loadedItems = ammoItems.filter((it) => (it.ammo ?? 0) > 0);
+    const emptyItems = ammoItems.filter((it) => it.ammo === 0);
+
+    if (emptyItems.length > 0) {
+      const lowerInput = trimmed.toLowerCase();
+      const matchesWeapon = (wName: string): number => {
+        const full = wName.trim().toLowerCase();
+        if (full && new RegExp(`\\b${escapeRegExp(full)}\\b`, 'i').test(lowerInput)) {
+          return 2;
+        }
+        const tokens = getDistinctiveTokens(wName, WEAPON_GENERIC_STOP_WORDS);
+        for (const tok of tokens) {
+          if (new RegExp(`\\b${escapeRegExp(tok)}\\b`, 'i').test(lowerInput)) {
+            return 1;
+          }
+        }
+        return 0;
+      };
+
+      const bestLoadedScore = loadedItems.reduce(
+        (best, it) => Math.max(best, matchesWeapon(it.name)),
+        0
+      );
+      let matchedEmpty: (typeof emptyItems)[number] | null = null;
+      let bestEmptyScore = 0;
+      for (const it of emptyItems) {
+        const sc = matchesWeapon(it.name);
+        if (sc > bestEmptyScore) {
+          bestEmptyScore = sc;
+          matchedEmpty = it;
+        }
+      }
+      if (matchedEmpty && bestEmptyScore > 0 && bestEmptyScore >= bestLoadedScore) {
+        return {
+          kind: 'empty_ammo',
+          message: `${matchedEmpty.name} is empty (0/${matchedEmpty.maxAmmo}). Reload or switch weapons.`,
+          originalInput: trimmed,
+          suggestedAction: `I reload my ${matchedEmpty.name}.`,
+          primaryButtonLabel: `Reload ${matchedEmpty.name}`,
+        };
+      }
+    }
+  }
+
   return null;
+}
+
+export function buildRealityAnchorBlock(camp: Campaign): string {
+  ensureCampaignFields(camp);
+  const day = camp.clock?.day || 1;
+  const timeStr = formatClockTimeOnly(camp.clock?.minutes ?? 540);
+  const daylightBand = getDaylightMeta(camp.clock?.minutes ?? 540).label;
+  const locById = new Map(camp.locations.map((l) => [l.id, l]));
+  const currentNode = locById.get(camp.character.locationId) || null;
+  const locName = currentNode?.name || camp.worldName || 'Unknown';
+  const locThreat = currentNode?.threat ?? 0;
+  const watchLocal = camp.character.localThreat ?? 0;
+  const combatStr = camp.combat?.active ? 'ACTIVE' : 'NO';
+
+  const deadSet = new Set(
+    camp.npcs.filter((n) => !isNpcAlive(n)).map((n) => n.name.toLowerCase())
+  );
+  const presentSet = new Set<string>();
+  const presentList: string[] = [];
+  const addPresent = (name: string) => {
+    const clean = String(name || '').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (deadSet.has(key) || presentSet.has(key)) return;
+    presentSet.add(key);
+    presentList.push(clean);
+  };
+  for (const name of camp.sceneState?.presentNpcs || []) {
+    addPresent(name);
+  }
+  for (const npc of camp.npcs) {
+    if (!isNpcAlive(npc)) continue;
+    if (npc.locationId && npc.locationId === camp.character.locationId) {
+      addPresent(npc.name);
+    }
+  }
+
+  const absentList: string[] = [];
+  for (const npc of camp.npcs) {
+    if (!isNpcAlive(npc)) continue;
+    if (presentSet.has(npc.name.toLowerCase())) continue;
+    if (npc.locationId && npc.locationId !== camp.character.locationId) {
+      const nLoc = locById.get(npc.locationId)?.name || npc.location || npc.locationId;
+      absentList.push(`${npc.name} (${nLoc})`);
+    }
+  }
+
+  const ownedItemNames =
+    camp.inventory
+      .map((it) =>
+        Number.isFinite(it.ammo) && Number.isFinite(it.maxAmmo)
+          ? `${it.name} (${it.ammo}/${it.maxAmmo})`
+          : it.name
+      )
+      .join(', ') || 'None';
+
+  const anchorLine = `[REALITY ANCHOR | D${day} ${timeStr} (${daylightBand}) | Loc: ${locName} (Threat ${locThreat}/5, Watch ${watchLocal}/5) | Combat: ${combatStr} | Present NPCs: ${presentList.join(', ') || 'None'} | Absent NPCs: ${absentList.join(', ') || 'None'} | Owned Weapons/Gear: ${ownedItemNames}]`;
+  const enforcementLine =
+    '**If the player tries to use a weapon/item NOT in Owned Weapons/Gear or an out-of-era device (e.g. modern guns in 1777), you MUST emit <<<BLOCK>>>{"reason":"...","suggested_action":"..."}<<<END_BLOCK>>> and refuse to narrate it.**';
+  return `${anchorLine}\n${enforcementLine}`;
 }
 
 export interface ParsedDiceExpr {
@@ -2510,17 +2829,25 @@ export function packRollingHistory(
 
 export function applyStateDeltas(
   camp: Campaign,
-  deltas: StateDeltas | null | undefined
+  deltas: StateDeltas | null | undefined,
+  opts?: { prose?: string; resolvedRollSkill?: string }
 ): { pills: DeltaPill[]; beats: WorldBeat[]; gotMessage: boolean; diedCause: string | null } {
   ensureCampaignFields(camp);
   const pills: DeltaPill[] = [];
   const beats: WorldBeat[] = [];
   let gotMessage = false;
   let diedCause: string | null = null;
-  if (!deltas || typeof deltas !== 'object') return { pills, beats, gotMessage, diedCause };
+  const combatRollResolved = Boolean(opts?.resolvedRollSkill && isCombatSkillName(opts.resolvedRollSkill));
+  if (!deltas || typeof deltas !== 'object') {
+    if (combatRollResolved && camp.status === 'ALIVE') {
+      autoEngageCombat(camp);
+    }
+    return { pills, beats, gotMessage, diedCause };
+  }
 
   const c = camp.character;
   const h = camp.hudConfig;
+  const prevHarmTier = clamp(toFiniteInt(c.harmTier) ?? 0, 0, 4);
 
   const isDuplicateTx = (kind: 'c1' | 'c2', amount: number, reason: string) => {
     const cleanReason = String(reason || '').trim().toLowerCase();
@@ -2629,11 +2956,37 @@ export function applyStateDeltas(
     }
   }
 
-  // Layer 3 Hard Post-Response State Lock: determine if combat remains active after this turn
-  const stillInCombat = Boolean(deltas.combat?.active ?? camp.combat?.active);
+  // Layer 3 Hard Post-Response State Lock:
+  // Predict if combat auto-engages this turn (combat skill roll or harm increase) unless explicitly ended
+  const explicitCombatEnd = deltas.combat?.active === false;
+  const predictedHarmDelta = toFiniteInt(deltas.harm_tier_delta);
+  const predictedExplicitHarm = toFiniteInt(deltas.harm_tier);
+  const predictedInjuryIncreasesHarm =
+    Array.isArray(deltas.injuries_add) &&
+    deltas.injuries_add.some((inj) => {
+      if (!inj?.name) return false;
+      const t = clamp(toFiniteInt(inj.tier) ?? 2, 1, deltas.is_dead === true ? 4 : 3);
+      return t > prevHarmTier;
+    });
+  const predictedHarmIncrease =
+    (predictedHarmDelta !== null && predictedHarmDelta > 0) ||
+    (predictedExplicitHarm !== null && predictedExplicitHarm > prevHarmTier) ||
+    predictedInjuryIncreasesHarm;
+  const willAutoEngageCombat =
+    !explicitCombatEnd && !deltas.is_dead && (combatRollResolved || predictedHarmIncrease);
+
+  const stillInCombat = explicitCombatEnd
+    ? false
+    : Boolean(deltas.combat?.active ?? camp.combat?.active) || willAutoEngageCombat;
+
+  const curLocBeforeMove = camp.locations.find((l) => l.id === c.locationId) || null;
+  const unsafeStreetManhunt =
+    Boolean(curLocBeforeMove && (curLocBeforeMove.threat || 0) > 0) && (c.localThreat || 0) >= 2;
+  const proseRefusesSleep = Boolean(opts?.prose && PROSE_REFUSES_SLEEP_RE.test(opts.prose));
+  const timeSkipLocked = stillInCombat || unsafeStreetManhunt || proseRefusesSleep;
 
   let appliedSetTime = false;
-  if (!stillInCombat && typeof deltas.set_time === 'string') {
+  if (!timeSkipLocked && typeof deltas.set_time === 'string') {
     const tm = deltas.set_time.trim().match(/^(\d{1,2}):(\d{2})$/);
     if (tm) {
       const hh = Number(tm[1]);
@@ -2653,7 +3006,7 @@ export function applyStateDeltas(
 
   const rawElapsedMin = toFiniteInt(deltas.time_minutes_elapsed ?? deltas.minutes_delta);
   if (!appliedSetTime && rawElapsedMin !== null && rawElapsedMin > 0) {
-    const maxMin = stillInCombat ? 5 : 1440;
+    const maxMin = stillInCombat ? 5 : timeSkipLocked ? 15 : 1440;
     const safeMin = clamp(rawElapsedMin, 1, maxMin);
     advanceClock(camp.clock, safeMin);
     pills.push({ text: `+${safeMin}m`, tone: '' });
@@ -3237,6 +3590,13 @@ export function applyStateDeltas(
 
   if (deltas.combat && typeof deltas.combat === 'object') {
     camp.combat = normalizeCombatState(deltas.combat, camp.combat);
+  }
+
+  // Deterministic Auto-Engage Combat: if a combat roll resolved OR harmTier increased
+  // and the AI did not explicitly end combat (deltas.combat?.active === false), engage combat immediately.
+  const harmIncreased = c.harmTier > prevHarmTier;
+  if ((combatRollResolved || harmIncreased) && !explicitCombatEnd && !deltas.is_dead && camp.status === 'ALIVE') {
+    autoEngageCombat(camp);
   }
 
   if (Array.isArray(deltas.abilities_upsert) && deltas.abilities_upsert.length > 0) {

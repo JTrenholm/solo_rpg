@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createStarterCampaign, DEFAULT_RULES_MD, DEFAULT_WORLD_MD, defaultSettings, GM_STYLES } from './defaults';
-import { extractErrorCodeOrReason, formatFallbackToast, MEMORY_MODEL, PLAY_MODEL } from './gmClient';
+import {
+  extractErrorCodeOrReason,
+  formatFallbackToast,
+  MEMORY_MODEL,
+  PLAY_MODEL,
+  resolveLivePrimaryModel,
+} from './gmClient';
 import { normalizeLocationGraph, placeNewLocationCoords } from './mapGraph';
 import {
   adjustCustomSkill,
@@ -9,6 +15,7 @@ import {
   applyCustomSkillsOverride,
   applyLegacyWorldToCampaign,
   applyStateDeltas,
+  autoEngageCombat,
   BOOTSTRAP_JSON_CONTRACT,
   buildCanonCheckPrompt,
   buildChronicleCompressPrompt,
@@ -19,6 +26,7 @@ import {
   buildHardcodedEngineLaws,
   buildInitialCustomSkills,
   buildLegacyBootstrapNote,
+  buildRealityAnchorBlock,
   buildResolvedRollPrompt,
   buildScopePacingDirective,
   buildStaticSystemPrompt,
@@ -46,6 +54,7 @@ import {
   getNpcMonogram,
   hasBoardNotification,
   IMPOSSIBLE_IN_COMBAT_RE,
+  isCombatSkillName,
   isMapNodeHot,
   isShopItemRepeatable,
   MAX_BEAT_CHECKPOINTS,
@@ -2574,12 +2583,17 @@ test('Reality Gate Layer 1: pre-flight guard blocks impossible mid-combat action
   // True positives during combat
   const sleepBlock = checkPreFlightRealityGate(camp, 'I go to sleep until morning.');
   assert.ok(sleepBlock);
-  assert.equal(sleepBlock.kind, 'combat');
-  assert.ok(sleepBlock.message.includes('⚔ Active Combat'));
-  assert.ok(sleepBlock.message.includes('Rust-Tooth Archer'));
+  assert.equal(sleepBlock.kind, 'unsafe_rest');
+  assert.ok(sleepBlock.message.includes('and combat is active'));
+  assert.equal(sleepBlock.primaryButtonLabel, 'Attempt to Escape / Find Shelter');
   assert.equal(sleepBlock.originalInput, 'I go to sleep until morning.');
 
-  assert.ok(checkPreFlightRealityGate(camp, 'I head home and visit the shop'));
+  const shopBlock = checkPreFlightRealityGate(camp, 'I head home and visit the shop');
+  assert.ok(shopBlock);
+  assert.equal(shopBlock.kind, 'combat');
+  assert.ok(shopBlock.message.includes('⚔ Active Combat'));
+  assert.ok(shopBlock.message.includes('Rust-Tooth Archer'));
+
   assert.ok(checkPreFlightRealityGate(camp, 'I take a nap behind the wall'));
   assert.ok(checkPreFlightRealityGate(camp, 'I fast travel back to Brindleford'));
 
@@ -2697,6 +2711,212 @@ test('Reality Gate Layer 3: hard post-response combat locks block time skips, tr
   assert.equal(camp.character.locationId, 'brindleford', 'valid map node name resolves cleanly');
   assert.equal(camp.clock.minutes, 1200, 'set_time works cleanly once out of combat');
 });
+
+test('Hardened Reality Gate 1: auto-engage combat on combat roll or harm increase unless combat explicitly ended', () => {
+  assert.equal(isCombatSkillName('Blades'), true);
+  assert.equal(isCombatSkillName('CQC'), true);
+  assert.equal(isCombatSkillName('Firearms'), true);
+  assert.equal(isCombatSkillName('Flintlock'), true);
+  assert.equal(isCombatSkillName('Ranged & Reflex'), true);
+  assert.equal(isCombatSkillName('Brawl'), true);
+  assert.equal(isCombatSkillName('Fight'), true);
+  assert.equal(isCombatSkillName('Attack'), true);
+  assert.equal(isCombatSkillName('Combat'), true);
+  assert.equal(isCombatSkillName('Stealth & Traps'), false);
+  assert.equal(isCombatSkillName('Persuasion & Guile'), false);
+
+  // A: Combat Roll Lock resolves without AI setting combat.active -> auto-engages with Exposed default
+  const campA = createStarterCampaign(1);
+  ensureCampaignFields(campA);
+  campA.combat = { active: false, range: '', cover: '', playerCover: '', environment: '', enemies: [] };
+  applyStateDeltas(campA, { time_minutes_elapsed: 2 }, { resolvedRollSkill: 'Flintlock' });
+  assert.equal(campA.combat.active, true);
+  assert.equal(campA.combat.playerCover, 'Exposed');
+
+  // B: AI explicitly sets combat.active = false (e.g., instant kill ends encounter) -> stays false
+  const campB = createStarterCampaign(1);
+  ensureCampaignFields(campB);
+  applyStateDeltas(campB, { combat: { active: false, enemies: [] } }, { resolvedRollSkill: 'Blades' });
+  assert.equal(campB.combat.active, false);
+
+  // C: Harm tier increases during an encounter without AI setting combat.active -> auto-engages
+  const campC = createStarterCampaign(1);
+  ensureCampaignFields(campC);
+  campC.combat.active = false;
+  campC.combat.playerCover = '';
+  campC.combat.cover = '';
+  applyStateDeltas(campC, { harm_tier_delta: 1 });
+  assert.equal(campC.character.harmTier, 1);
+  assert.equal(campC.combat.active, true);
+  assert.equal(campC.combat.playerCover, 'Exposed');
+
+  // D: Non-combat roll with no harm increase does NOT engage combat
+  const campD = createStarterCampaign(1);
+  ensureCampaignFields(campD);
+  applyStateDeltas(campD, { time_minutes_elapsed: 5 }, { resolvedRollSkill: 'Persuasion & Guile' });
+  assert.equal(campD.combat.active, false);
+
+  // Direct autoEngageCombat helper initializes blank cover cleanly
+  autoEngageCombat(campD);
+  assert.equal(campD.combat.active, true);
+  assert.equal(campD.combat.playerCover, 'Exposed');
+});
+
+test('Hardened Reality Gate 2: expanded Layer 1 guards (unsafe sleep out of combat, absent NPC, empty ammo)', () => {
+  const camp = createStarterCampaign(1);
+  ensureCampaignFields(camp);
+
+  // Safe Hub (Brindleford, threat 0) -> sleep allowed
+  camp.character.locationId = 'brindleford';
+  camp.character.localThreat = 3;
+  camp.combat.active = false;
+  assert.equal(checkPreFlightRealityGate(camp, 'I sleep until morning'), null);
+
+  // Danger zone (Whisperwood Trail, threat 1) with Watch/Alert >= 2 -> blocked out of combat!
+  camp.character.locationId = 'whisperwood';
+  camp.character.localThreat = 2;
+  const unsafeRest = checkPreFlightRealityGate(camp, 'I sleep for 8 hours behind a bush');
+  assert.ok(unsafeRest);
+  assert.equal(unsafeRest.kind, 'unsafe_rest');
+  assert.equal(
+    unsafeRest.message,
+    "You can't safely sleep at Whisperwood Trail while Watch/Alert is 2/5."
+  );
+  assert.equal(unsafeRest.primaryButtonLabel, 'Attempt to Escape / Find Shelter');
+
+  // Danger zone with Watch/Alert 1 -> allowed
+  camp.character.localThreat = 1;
+  assert.equal(checkPreFlightRealityGate(camp, 'I camp for the night'), null);
+
+  // Absent NPC guard: Marta Greaves & Elara Moss are in Brindleford (connected to Whisperwood)
+  const absentConnected = checkPreFlightRealityGate(camp, 'I buy a healing potion from Elara Moss');
+  assert.ok(absentConnected);
+  assert.equal(absentConnected.kind, 'absent_npc');
+  assert.equal(
+    absentConnected.message,
+    "Elara Moss isn't here — they were last known at Brindleford Village, while you're at Whisperwood Trail."
+  );
+  assert.equal(absentConnected.primaryButtonLabel, 'Travel to Brindleford Village');
+  assert.equal(absentConnected.travelTargetId, 'brindleford');
+
+  // Absent NPC when NOT connected (Sunken Gate is not directly connected to Brindleford) -> no Travel button
+  camp.character.locationId = 'sunken_gate';
+  const absentUnconnected = checkPreFlightRealityGate(camp, 'I pay Marta 12 gp for my slate');
+  assert.ok(absentUnconnected);
+  assert.equal(absentUnconnected.kind, 'absent_npc');
+  assert.equal(absentUnconnected.travelTargetId, undefined);
+
+  // Travel verbs bypass Absent NPC guard
+  assert.equal(
+    checkPreFlightRealityGate(camp, 'I head to Brindleford to talk to Marta Greaves'),
+    null
+  );
+
+  // Empty Ammo guard
+  camp.inventory.push({
+    id: 'it_flintlock',
+    name: 'Flintlock Pistol',
+    zoneIdx: 0,
+    concealed: false,
+    qty: 1,
+    ammo: 0,
+    maxAmmo: 1,
+    condition: 'Good',
+    hot: false,
+    notes: 'Single-shot 1777 pistol',
+  });
+  const emptyBlock = checkPreFlightRealityGate(camp, 'I fire my Flintlock Pistol at the sentry!');
+  assert.ok(emptyBlock);
+  assert.equal(emptyBlock.kind, 'empty_ammo');
+  assert.equal(
+    emptyBlock.message,
+    'Flintlock Pistol is empty (0/1). Reload or switch weapons.'
+  );
+
+  // Reloading an empty weapon is NOT blocked
+  assert.equal(checkPreFlightRealityGate(camp, 'I reload my Flintlock Pistol'), null);
+
+  // Firing a loaded weapon is NOT blocked
+  camp.inventory.push({
+    id: 'it_musket',
+    name: 'Long Musket',
+    zoneIdx: 0,
+    concealed: false,
+    qty: 1,
+    ammo: 1,
+    maxAmmo: 1,
+    condition: 'Good',
+    hot: false,
+    notes: '',
+  });
+  assert.equal(checkPreFlightRealityGate(camp, 'I shoot my Long Musket at the sentry'), null);
+});
+
+test('Hardened Reality Gate 3, 4 & 5: Layer 3 time-skip lock, [REALITY ANCHOR], and live model diagnostics', () => {
+  // Layer 3: Out-of-combat street manhunt (threat > 0 && localThreat >= 2) blocks set_time/advance_day & clamps <= 15m
+  const camp = createStarterCampaign(1);
+  ensureCampaignFields(camp);
+  camp.character.locationId = 'sunken_gate'; // threat 2
+  camp.character.localThreat = 2;
+  camp.combat.active = false;
+  camp.clock = { day: 1, minutes: 720 }; // 12:00
+
+  applyStateDeltas(camp, {
+    set_time: '08:00',
+    advance_day: true,
+    minutes_delta: 480,
+  });
+  assert.equal(camp.clock.day, 1, 'advance_day blocked during active street manhunt');
+  assert.equal(camp.clock.minutes, 735, 'minutes_delta clamped to max 15m during active manhunt');
+
+  // Layer 3: Prose signaling danger/refusal of sleep blocks D2 08:00 jump even at low alert
+  camp.character.localThreat = 0;
+  camp.clock = { day: 1, minutes: 720 };
+  applyStateDeltas(
+    camp,
+    {
+      set_time: '08:00',
+      advance_day: true,
+      minutes_delta: 600,
+    },
+    { prose: 'To sleep here would invite the gallows before dawn.' }
+  );
+  assert.equal(camp.clock.day, 1, 'prose refusing sleep blocks advance_day');
+  assert.equal(camp.clock.minutes, 735, 'prose refusing sleep clamps elapsed minutes to <= 15m');
+
+  // Safe rest with normal prose still advances day/time properly
+  camp.character.locationId = 'brindleford'; // threat 0
+  applyStateDeltas(
+    camp,
+    { set_time: '08:00', advance_day: true },
+    { prose: 'Rowan bolts the inn door and sleeps soundly until sunrise.' }
+  );
+  assert.equal(camp.clock.day, 2);
+  assert.equal(camp.clock.minutes, 480);
+
+  // Requirement 4: [REALITY ANCHOR] 1-line header + bold out-of-era/unowned block instruction
+  const anchor = buildRealityAnchorBlock(camp);
+  assert.ok(anchor.startsWith('[REALITY ANCHOR | D2 08:00 (Morning) | Loc: Brindleford Village (Threat 0/5, Watch 0/5) | Combat: NO |'));
+  assert.ok(anchor.includes('Present NPCs:'));
+  assert.ok(anchor.includes('Absent NPCs: Fenwick Swift (Old Stonebridge Camp)'));
+  assert.ok(anchor.includes('Owned Weapons/Gear: Notched Shortsword'));
+  assert.ok(anchor.includes('NOT in Owned Weapons/Gear'));
+  assert.ok(anchor.includes('<<<BLOCK>>>'));
+
+  // Requirement 5: Live model resolution & exact HTTP status diagnostics
+  assert.equal(resolveLivePrimaryModel('gemini-4-argon'), 'gemini-4-argon');
+  assert.equal(resolveLivePrimaryModel('gemini-4-hydrogen'), 'gemini-4-hydrogen');
+  assert.equal(resolveLivePrimaryModel(undefined), PLAY_MODEL);
+  assert.equal(
+    extractErrorCodeOrReason({ error: { code: 404, status: 'NOT_FOUND', message: 'Model not found' } }),
+    '404 NOT_FOUND'
+  );
+  assert.equal(
+    formatFallbackToast('404 NOT_FOUND', MEMORY_MODEL, 'gemini-4-hydrogen'),
+    'Primary model gemini-4-hydrogen error (404 NOT_FOUND) — fell back to gemini-3.1-flash-lite'
+  );
+});
+
 
 
 
