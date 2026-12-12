@@ -4,6 +4,7 @@ import {
   ArrowRight,
   ChevronDown,
   ChevronRight,
+  ClipboardList,
   Dices,
   Eye,
   EyeOff,
@@ -29,14 +30,19 @@ import {
 import type { PlayErrorInfo } from '../engine/gmClient';
 import {
   buildResolvedRollPrompt,
+  CLOCK_KIND_COLORS,
   formatMoney,
+  getDaylightMeta,
+  hasBoardNotification,
   isShopItemRepeatable,
   resolveD100Roll,
   rollDiceExpr,
 } from '../engine/rpgEngine';
 import type { Campaign, DisplayRoll } from '../engine/types';
 import type { ActiveMoodInfo } from '../engine/worldAtmosphere';
+import { ClockPieSvg } from './ClockPieSvg';
 import { MarkdownText } from './MarkdownText';
+import { StoryBoardDrawer } from './StoryBoardDrawer';
 import {
   VirtualDiceCanvas,
   type VirtualDiceRollRequest,
@@ -70,6 +76,7 @@ interface Props {
   onCancelLockedRoll: () => void;
   onOpenMap: () => void;
   onOpenCodex?: () => void;
+  onDismissLooseEnd?: (id: string) => void;
   onContinueSandbox?: () => void;
   onOpenRoster?: () => void;
   prefillInput?: { text: string; seq: number } | null;
@@ -104,6 +111,7 @@ export const PlayView: React.FC<Props> = ({
   onCancelLockedRoll,
   onOpenMap,
   onOpenCodex,
+  onDismissLooseEnd,
   onContinueSandbox,
   onOpenRoster,
   prefillInput,
@@ -113,6 +121,7 @@ export const PlayView: React.FC<Props> = ({
 }) => {
   const [inputVal, setInputVal] = useState('');
   const [diceOpen, setDiceOpen] = useState(false);
+  const [boardOpen, setBoardOpen] = useState(false);
   const [customExpr, setCustomExpr] = useState('2d6+3');
   const [trayRolling, setTrayRolling] = useState(false);
   const [trayRollReq, setTrayRollReq] = useState<VirtualDiceRollRequest | null>(null);
@@ -124,6 +133,7 @@ export const PlayView: React.FC<Props> = ({
   const [shopExpanded, setShopExpanded] = useState(true);
   const [shopZones, setShopZones] = useState<Record<number, number>>({});
   const [vendorQuery, setVendorQuery] = useState('');
+  const [openClockId, setOpenClockId] = useState<string | null>(null);
   const [lockRolling, setLockRolling] = useState(false);
   const [lockRollReq, setLockRollReq] = useState<VirtualDiceRollRequest | null>(null);
   const [lockPendingVerdict, setLockPendingVerdict] = useState<{
@@ -177,6 +187,8 @@ export const PlayView: React.FC<Props> = ({
     setLockSettledVerdict(null);
     setTrayRolling(false);
     setTrayRollReq(null);
+    setOpenClockId(null);
+    setBoardOpen(false);
     return () => {
       if (lockRollTimerRef.current) {
         window.clearTimeout(lockRollTimerRef.current);
@@ -336,80 +348,199 @@ export const PlayView: React.FC<Props> = ({
   };
 
   const displayLoc = curLoc || campaign.locations[0] || null;
+  const daylightMeta = getDaylightMeta(campaign.clock?.minutes ?? 480);
+  const activeClocks = (campaign.clocks || []).filter((clk) => !clk.completed);
+  const selectedClock = openClockId
+    ? activeClocks.find((clk) => clk.id === openClockId) || null
+    : null;
+  const daylightBarClass: Record<string, string> = {
+    'Deep Night': 'bg-[linear-gradient(90deg,#1e1b4b,#0f172a)]',
+    Dawn: 'bg-[linear-gradient(90deg,#9a3412,#f59e0b)]',
+    Morning: 'bg-[linear-gradient(90deg,#0284c7,#38bdf8)]',
+    Afternoon: 'bg-[linear-gradient(90deg,#0369a1,#eab308)]',
+    Dusk: 'bg-[linear-gradient(90deg,#c2410c,#581c87)]',
+    Night: 'bg-[linear-gradient(90deg,#0f172a,#1d4ed8)]',
+  };
 
   return (
     <div className="flex flex-col flex-1 min-h-0 min-w-0 w-full">
-      {/* Live Scene Strip (always visible so Mood Lighting & Map controls remain accessible) */}
+      {/* Live Scene Strip with 3px Full-Width Daylight Bar pinned to top edge */}
       <div
         id="scene-strip"
         data-testid="live-scene-strip"
-        className="w-full min-w-0 flex items-center justify-between gap-2 px-3 sm:px-4 py-1.5 bg-[var(--surface-alt)] border-b border-[var(--border)] shrink-0 overflow-hidden"
+        className="w-full min-w-0 flex flex-col bg-[var(--surface-alt)] border-b border-[var(--border)] shrink-0 overflow-hidden"
       >
-        <button
-          type="button"
-          onClick={onOpenMap}
-          className="flex items-center gap-1.5 min-w-0 flex-1 text-xs text-left hover:text-[var(--accent)] transition-colors cursor-pointer overflow-hidden py-0.5"
-        >
-          {campaign.storyArc && campaign.storyArc.mode !== 'sandbox' && (
-            <span
-              data-testid="chapter-arc-badge"
-              title={
-                campaign.storyArc.chapterTitle
-                  ? `${campaign.storyArc.chapterTitle}${campaign.storyArc.chapterGoal ? ` — ${campaign.storyArc.chapterGoal}` : ''}`
-                  : campaign.storyArc.mode === 'oneshot'
-                    ? 'Quick Session (One-Shot)'
-                    : campaign.storyArc.mode === 'mission'
-                      ? `Medium Mission · Stage ${campaign.storyArc.currentChapter}/${campaign.storyArc.totalChapters || 3}`
-                      : `Linear Story · Chapter ${campaign.storyArc.currentChapter}/${campaign.storyArc.totalChapters || 6}`
-              }
-              className="font-mono-tab text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-[var(--accent)]/15 border border-[var(--accent)]/50 text-[var(--accent)] whitespace-nowrap shrink-0"
-            >
-              {campaign.storyArc.mode === 'oneshot'
-                ? 'ONE-SHOT'
-                : campaign.storyArc.mode === 'mission'
-                  ? `STAGE ${campaign.storyArc.currentChapter}/${campaign.storyArc.totalChapters || 3}`
-                  : `CH ${campaign.storyArc.currentChapter}/${campaign.storyArc.totalChapters || 6}`}
-            </span>
-          )}
-          <MapPin className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" aria-hidden="true" />
-          <span className="font-semibold text-[var(--text)] whitespace-nowrap shrink-0">
-            {displayLoc?.name || campaign.worldName}
-          </span>
-          {(campaign.sceneState?.objective || displayLoc?.subtitle) && (
-            <>
-              <span className="text-[var(--muted)] shrink-0" aria-hidden="true">·</span>
-              <span className="text-[var(--muted)] truncate min-w-0">
-                {campaign.sceneState?.objective || displayLoc?.subtitle}
-              </span>
-            </>
-          )}
-        </button>
-
-        <div className="flex items-center gap-2 shrink-0">
-          {moodInfo && onCycleMood && (
-            <button
-              type="button"
-              data-testid="mood-lighting-btn"
-              onClick={onCycleMood}
-              title={`Mood lighting (${moodInfo.isAuto ? 'Auto' : 'Pinned'}): ${moodInfo.label} — ${moodInfo.sublabel}. Tap to cycle.`}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[11px] font-medium text-[var(--text)] hover:border-[var(--accent)] transition-colors cursor-pointer"
-            >
-              {renderMoodIcon(moodInfo.key)}
-              <span className="hidden sm:inline whitespace-nowrap">
-                {moodInfo.isAuto ? moodInfo.label : `${moodInfo.label} · Pin`}
-              </span>
-            </button>
-          )}
+        <div
+          id="daylight-bar"
+          data-testid="daylight-bar"
+          data-daylight-band={daylightMeta.label}
+          data-daylight-gradient={daylightMeta.gradient}
+          title={daylightMeta.band}
+          aria-label={`Daylight: ${daylightMeta.label}`}
+          className={`h-[3px] w-full shrink-0 transition-all duration-700 ${
+            daylightBarClass[daylightMeta.label] || 'bg-[linear-gradient(90deg,#0284c7,#38bdf8)]'
+          }`}
+        />
+        <div className="w-full min-w-0 flex items-center justify-between gap-2 px-3 sm:px-4 py-1.5">
           <button
             type="button"
             onClick={onOpenMap}
-            className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--muted)] hover:text-[var(--text)] shrink-0 lg:hidden cursor-pointer"
+            className="flex items-center gap-1.5 min-w-0 flex-1 text-xs text-left hover:text-[var(--accent)] transition-colors cursor-pointer overflow-hidden py-0.5"
           >
-            Map
-            <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+            {campaign.storyArc && campaign.storyArc.mode !== 'sandbox' && (
+              <span
+                data-testid="chapter-arc-badge"
+                title={
+                  campaign.storyArc.chapterTitle
+                    ? `${campaign.storyArc.chapterTitle}${campaign.storyArc.chapterGoal ? ` — ${campaign.storyArc.chapterGoal}` : ''}`
+                    : campaign.storyArc.mode === 'oneshot'
+                      ? 'Quick Session (One-Shot)'
+                      : campaign.storyArc.mode === 'mission'
+                        ? `Medium Mission · Stage ${campaign.storyArc.currentChapter}/${campaign.storyArc.totalChapters || 3}`
+                        : `Linear Story · Chapter ${campaign.storyArc.currentChapter}/${campaign.storyArc.totalChapters || 6}`
+                }
+                className="font-mono-tab text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-[var(--accent)]/15 border border-[var(--accent)]/50 text-[var(--accent)] whitespace-nowrap shrink-0"
+              >
+                {campaign.storyArc.mode === 'oneshot'
+                  ? 'ONE-SHOT'
+                  : campaign.storyArc.mode === 'mission'
+                    ? `STAGE ${campaign.storyArc.currentChapter}/${campaign.storyArc.totalChapters || 3}`
+                    : `CH ${campaign.storyArc.currentChapter}/${campaign.storyArc.totalChapters || 6}`}
+              </span>
+            )}
+            <MapPin className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" aria-hidden="true" />
+            <span className="font-semibold text-[var(--text)] whitespace-nowrap shrink-0">
+              {displayLoc?.name || campaign.worldName}
+            </span>
+            {(campaign.sceneState?.objective || displayLoc?.subtitle) && (
+              <>
+                <span className="text-[var(--muted)] shrink-0" aria-hidden="true">·</span>
+                <span className="text-[var(--muted)] truncate min-w-0">
+                  {campaign.sceneState?.objective || displayLoc?.subtitle}
+                </span>
+              </>
+            )}
           </button>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {moodInfo && onCycleMood && (
+              <button
+                type="button"
+                data-testid="mood-lighting-btn"
+                onClick={onCycleMood}
+                title={`Mood lighting (${moodInfo.isAuto ? 'Auto' : 'Pinned'}): ${moodInfo.label} — ${moodInfo.sublabel}. Tap to cycle.`}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[11px] font-medium text-[var(--text)] hover:border-[var(--accent)] transition-colors cursor-pointer"
+              >
+                {renderMoodIcon(moodInfo.key)}
+                <span className="hidden sm:inline whitespace-nowrap">
+                  {moodInfo.isAuto ? moodInfo.label : `${moodInfo.label} · Pin`}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenMap}
+              className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--muted)] hover:text-[var(--text)] shrink-0 lg:hidden cursor-pointer"
+            >
+              Map
+              <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
         </div>
       </div>
+
+      {/* Slim SVG Pie-Slice Progress Clock Strip (#clock-strip) */}
+      {activeClocks.length > 0 && (
+        <div className="w-full min-w-0 shrink-0 bg-[var(--surface)]/95 border-b border-[var(--border)]">
+          <div
+            id="clock-strip"
+            data-testid="clock-strip"
+            role="region"
+            aria-label="Active Progress Clocks"
+            className="h-8 w-full flex items-center gap-1.5 overflow-x-auto no-scrollbar px-3 sm:px-4"
+          >
+            {activeClocks.map((clk) => {
+              const color = CLOCK_KIND_COLORS[clk.kind] || '#ef4444';
+              const isSelected = selectedClock?.id === clk.id;
+              const justTicked =
+                campaign.turnCount > 0 && clk.lastTickedTurn === campaign.turnCount;
+              return (
+                <button
+                  key={clk.id}
+                  type="button"
+                  data-testid={`clock-pill-${clk.id}`}
+                  aria-expanded={isSelected}
+                  aria-label={`${clk.name} ${clk.filled}/${clk.segments}`}
+                  onClick={() => setOpenClockId((prev) => (prev === clk.id ? null : clk.id))}
+                  className={`h-6 px-2 rounded-full border text-[11px] inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'bg-[var(--surface-elev)] border-[var(--accent)] text-[var(--text)]'
+                      : 'bg-[var(--bg)]/80 border-[var(--border)] text-[var(--text)]/90 hover:border-[var(--accent)]/70'
+                  } ${justTicked ? 'clock-tick-pulse' : ''}`}
+                >
+                  <ClockPieSvg filled={clk.filled} segments={clk.segments} color={color} size={18} />
+                  <span className="font-medium max-w-[132px] truncate">{clk.name}</span>
+                  <span className="font-mono-tab font-bold text-[10px] text-[var(--muted)]">
+                    {clk.filled}/{clk.segments}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {selectedClock && (
+            <div
+              id="clock-popover"
+              data-testid="clock-popover"
+              role="region"
+              aria-label={`Clock details: ${selectedClock.name}`}
+              className="px-3 sm:px-4 py-2 bg-[var(--surface-alt)] border-t border-[var(--border)] flex items-start justify-between gap-2.5 text-xs"
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <ClockPieSvg
+                  filled={selectedClock.filled}
+                  segments={selectedClock.segments}
+                  color={CLOCK_KIND_COLORS[selectedClock.kind] || '#ef4444'}
+                  size={20}
+                  className="mt-0.5"
+                />
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-semibold text-[var(--text)]">{selectedClock.name}</span>
+                    <span className="font-mono-tab text-[11px] font-bold text-[var(--muted)]">
+                      {selectedClock.filled}/{selectedClock.segments}
+                    </span>
+                    <span
+                      className={`font-mono-tab text-[10px] font-bold uppercase px-1.5 py-0.5 rounded border ${
+                        selectedClock.kind === 'danger'
+                          ? 'text-[#ef4444] border-[#ef4444]/40 bg-[#ef4444]/10'
+                          : selectedClock.kind === 'rival'
+                            ? 'text-[#f59e0b] border-[#f59e0b]/40 bg-[#f59e0b]/10'
+                            : 'text-[#38bdf8] border-[#38bdf8]/40 bg-[#38bdf8]/10'
+                      }`}
+                    >
+                      {selectedClock.kind}
+                    </span>
+                  </div>
+                  <p className="m-0 text-[11px] text-[var(--muted)] leading-snug">
+                    <span className="font-semibold text-[var(--text)]/85">When full:</span>{' '}
+                    {selectedClock.trigger || 'Immediate world consequence triggers.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="clock-popover-close"
+                aria-label="Close clock details"
+                onClick={() => setOpenClockId(null)}
+                className="min-h-[26px] min-w-[26px] rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--text)] inline-flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Upgraded Tactical Combat Banner */}
       {campaign.combat?.active && (
@@ -571,6 +702,59 @@ export const PlayView: React.FC<Props> = ({
                 </div>
 
                 <MarkdownText text={msg.text} />
+
+                {msg.beats && msg.beats.length > 0 && (
+                  <div className="mt-3 space-y-1.5" data-testid="world-beats-list">
+                    {msg.beats.map((beat) => {
+                      const borderClass =
+                        beat.kind === 'danger'
+                          ? 'border-l-[#ef4444]'
+                          : beat.kind === 'rival'
+                            ? 'border-l-[#f59e0b]'
+                            : beat.kind === 'stage'
+                              ? 'border-l-[#eab308]'
+                              : 'border-l-[#38bdf8]';
+                      const titleColorClass =
+                        beat.kind === 'danger'
+                          ? 'text-[#ef4444]'
+                          : beat.kind === 'rival'
+                            ? 'text-[#f59e0b]'
+                            : beat.kind === 'stage'
+                              ? 'text-[#eab308]'
+                              : 'text-[#38bdf8]';
+                      return (
+                        <div
+                          key={beat.id}
+                          data-testid="world-beat-card"
+                          data-beat-kind={beat.kind}
+                          className={`world-beat-card rounded-lg bg-[var(--bg)]/85 border border-[var(--border)] border-l-[3px] ${borderClass} px-3 py-2 flex items-start gap-2.5`}
+                        >
+                          {beat.clock && (
+                            <ClockPieSvg
+                              filled={beat.clock.filled}
+                              segments={beat.clock.segments}
+                              color={beat.clock.color}
+                              size={18}
+                              className="mt-0.5"
+                            />
+                          )}
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div
+                              className={`font-mono-tab text-[11px] font-bold tracking-wide uppercase truncate ${titleColorClass}`}
+                            >
+                              {beat.title}
+                            </div>
+                            {beat.detail && (
+                              <div className="text-xs text-[var(--text)]/90 leading-snug">
+                                {beat.detail}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {msg.deltas && msg.deltas.length > 0 && (
                   <div className="mt-3 pt-2.5 border-t border-[var(--border)] flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono-tab">
@@ -1202,6 +1386,29 @@ export const PlayView: React.FC<Props> = ({
               </button>
             )}
             <button
+              id="btn-open-board"
+              type="button"
+              data-testid="btn-open-board"
+              aria-expanded={boardOpen}
+              onClick={() => setBoardOpen((prev) => !prev)}
+              title="Open Story Board (NPC Dossiers & Loose Ends)"
+              className={`relative inline-flex items-center gap-1 min-h-[34px] px-2 sm:px-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                boardOpen
+                  ? 'bg-[var(--accent)] text-[#0b0d11] border-[var(--accent)]'
+                  : 'bg-[var(--surface-alt)] border-[var(--border)] text-[var(--text)] hover:border-[var(--accent)]'
+              }`}
+            >
+              <ClipboardList className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Board</span>
+              {hasBoardNotification(campaign) && !boardOpen && (
+                <span
+                  data-testid="board-notify-dot"
+                  aria-label="Active hot loose end or recent NPC shift"
+                  className="w-1.5 h-1.5 rounded-full bg-[#ef4444] animate-pulse shrink-0"
+                />
+              )}
+            </button>
+            <button
               type="button"
               disabled={isBusy || campaign.status === 'DEAD' || campaign.undoStack.length === 0}
               onClick={onUndo}
@@ -1303,6 +1510,21 @@ export const PlayView: React.FC<Props> = ({
           </button>
         </div>
       </div>
+
+      <StoryBoardDrawer
+        open={boardOpen}
+        campaign={campaign}
+        isBusy={isBusy}
+        onClose={() => setBoardOpen(false)}
+        onDismissLooseEnd={onDismissLooseEnd}
+        onOpenMap={() => {
+          setBoardOpen(false);
+          onOpenMap();
+        }}
+        onCanonSync={() => {
+          onSendTurn('/canon_check');
+        }}
+      />
     </div>
   );
 };

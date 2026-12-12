@@ -8,18 +8,26 @@ import {
 import type {
   AbilityEntry,
   AppSettings,
+  BeatCheckpoint,
   Campaign,
   CampaignScope,
   CharacterSheet,
   CombatEnemy,
   CombatState,
   DeltaPill,
+  DirectorBoard,
   DisplayRoll,
   GameClock,
+  LocationNode,
+  LooseEndEntry,
+  LooseEndStatus,
   LoreEntry,
   NarrationPov,
+  NpcRecord,
   ParsedTurnOutput,
   PendingRoll,
+  ProgressClock,
+  ProgressClockKind,
   RollModifier,
   ShopItem,
   ShopItemType,
@@ -27,19 +35,29 @@ import type {
   SkillEntry,
   StateDeltas,
   StoryArcState,
+  WorldBeat,
 } from './types';
 
 export { CAMPAIGN_SCOPES, CAMPAIGN_SCOPE_ORDER };
 
-export const PROSE_STATE_CONTRACT = `OUTPUT FORMAT (DECISION-FIRST — LINE 1 MUST ALWAYS START WITH A DECISION TAG BEFORE ANY PROSE):
+export const PROSE_STATE_CONTRACT = `OUTPUT FORMAT (HIDDEN SCRATCHPAD + DECISION-FIRST):
+- EVERY NON-COMMAND TURN MUST START WITH A HIDDEN 4-LINE PLANNING SCRATCHPAD (stripped before display, NEVER shown to the player):
+<<<THINK>>>
+1) Echo: Which unresolved clue, injury, or past act matters here?
+2) Subtext: What does the active NPC want/hide, and how does their voice sound?
+3) World: Did time pass or did an off-screen rival move?
+4) Edge: What sharp tension or choice ends this beat?
+<<<END_THINK>>>
+
+- IMMEDIATELY AFTER <<<END_THINK>>>, START WITH THE DECISION TAG BEFORE ANY PROSE:
 - IF A ROLL IS REQUIRED (any combat, violence, defense, stealth, magic/abilities under pressure, traps, lockpicking, contested persuasion, random oracle count/timer/luck, or real risk of failure):
 <<<ROLL>>>{"skill":"Exact Skill Name","dice":"1d100","mode":"under","base_pct":45,"modifiers":[{"label":"Reason","value":10}],"target_pct":55,"stakes":"Success vs failure stakes"}<<<PROSE>>>
 [Write ONLY a 2-sentence freeze right BEFORE the shot, strike, or attempt lands. NEVER narrate hit/miss, damage, ability charges spent, or ammo spent yet.]
 <<<STATE>>>{"choices":[],"state_deltas":{"combat":{"active":true,"range":"Close","playerCover":"Light Cover","environment":"Flickering hall","enemies":[{"name":"Guard 1","hp":2,"maxHp":2,"status":"Fresh","distance":"Close","intent":"Aiming pistol at target's position"}]}}}<<<END>>>
 
 - IF NO ROLL IS REQUIRED (trivial/safe actions, OR when PLAYER_INPUT starts with [D100 ROLL RESOLVED], [DICE ROLL RESOLVED], or [ORACLE ROLL RESOLVED]):
-<<<NARRATE>>>
-[Write concise Markdown prose strictly following the active POV law above, resolving ONLY the player's input or the resolved roll. Never write the player's choices, dialogue, or internal thoughts.]
+<<<PROSE>>>
+[Write concise Markdown prose strictly following the active POV law and Anti-Slop rules above, resolving ONLY the player's input or the resolved roll. Never write the player's choices, dialogue, or internal thoughts.]
 <<<STATE>>>{"choices":["Option 1","Option 2","Option 3"],"pending_roll":null,"state_deltas":{"time_minutes_elapsed":5,"scene":{"present_npcs":["Name"],"objective":"Short active goal","facts":["Key scene fact"]}}}<<<END>>>
 
 CRITICAL PRE-ROLL RULE: NEVER deduct ammo, spend ability uses, inflict harm, or kill/wound targets during a <<<ROLL>>> turn—only apply ammo/uses/harm/combat outcomes AFTER [D100 ROLL RESOLVED] / [DICE ROLL RESOLVED] / [ORACLE ROLL RESOLVED].
@@ -49,10 +67,10 @@ OPTIONAL TOP-LEVEL "shop_offer" INSIDE <<<STATE>>> (use WHENEVER an NPC offers, 
 Supported shop_offer item "type" values: "item" (adds to inventory), "ammo" (refills matching weapon or adds ammo), "heal" (clears Harm and injuries), "service" (narrative/intel unlock).
 
 Optional fields inside state_deltas (include ONLY what actually changed this turn—ALL *_delta fields are RELATIVE changes, NEVER target totals):
-currency1_delta, currency1_reason, currency2_delta, currency2_reason, local_threat_delta (-2 to +2), major_threat_delta (-2 to +2), location_id, harm_tier (0-4), harm_tier_delta, tier_label, is_dead (bool), cause_of_death, injuries_add:[{name,tier,penaltyPct}], injuries_remove:[name], skill_changes:[{name,delta}], items_add:[{name,zoneIdx,concealed,qty,ammo,maxAmmo,notes}], items_remove:[name], items_ammo_delta:[{name,delta,setHot}], abilities_upsert:[{name,category,cost,effect,uses,maxUses,uses_delta,notes}], abilities_remove:[name], abilities_reset_uses:true, story_arc:{mode,currentChapter,totalChapters,chapterTitle,chapterGoal,completed}, npcs_upsert:[{name,role,faction,trust_delta,status,location,debt,notes}], messages_add:[{sender,text}], scanner_add:[{headline,detail}], jobs_upsert:[{title,client,locationId,pay,status}], locations_upsert:[{id,name,subtitle,x,y,faction,threat,biome,elevationFt,connections:[existing_id],poi_add}], combat:{active,range,playerCover,environment,enemies:[{name,hp,maxHp,status,distance,intent}]}`;
+currency1_delta, currency1_reason, currency2_delta, currency2_reason, local_threat_delta (-2 to +2), major_threat_delta (-2 to +2), time_minutes_elapsed, set_time ("HH:MM"), advance_day (bool), location_id, harm_tier (0-4), harm_tier_delta, tier_label, is_dead (bool), cause_of_death, injuries_add:[{name,tier,penaltyPct}], injuries_remove:[name], skill_changes:[{name,delta}], items_add:[{name,zoneIdx,concealed,qty,ammo,maxAmmo,notes}], items_remove:[name], items_ammo_delta:[{name,delta,setHot}], abilities_upsert:[{name,category,cost,effect,uses,maxUses,uses_delta,notes}], abilities_remove:[name], abilities_reset_uses:true, story_arc:{mode,currentChapter,totalChapters,chapterTitle,chapterGoal,completed}, director_update:{stageTruth,offscreenThreads}, clocks_upsert:[{name,segments,filled_delta,filled,kind,trigger,reason}], clocks_remove:[name], npcs_upsert:[{name,role,faction,trust_delta,attitude,attitude_delta,locationId,wants,knowsAboutPC,voiceNote,status,location,debt,notes}], loose_ends_upsert:[{title,locationId,status,detail}], messages_add:[{sender,text}], scanner_add:[{headline,detail}], jobs_upsert:[{title,client,locationId,pay,status}], locations_upsert:[{id,name,subtitle,x,y,faction,threat,biome,elevationFt,connections:[existing_id],poi_add}], combat:{active,range,playerCover,environment,enemies:[{name,hp,maxHp,status,distance,intent}]}`;
 
 export const BOOTSTRAP_JSON_CONTRACT = `Return ONLY valid JSON matching the exact setting, currency, tone, and locations described in the RULES and WORLD files (never force fantasy terms into sci-fi/noir/modern/custom worlds):
-{"worldName":"","manifest":{"worldName":"","theme":{"bg":"#0c0e13","surface":"#141821","text":"#e8ecf2","accent":"#d97706","danger":"#ef4444","fontStyle":"sans"},"hudConfig":{"currency1Label":"Currency","currency1Symbol":"$","currency2Label":"Progress","currency2Symbol":"","localThreatLabel":"Threat","majorThreatLabel":"Crisis","commsLabel":"Journal","abilitiesLabel":"Abilities & Spells","zones":["Equipped","Pack","Stash"]},"map":[{"id":"loc_1","name":"","x":25,"y":36,"connections":["loc_2"],"status":"Safe Hub","description":"","faction":"","threat":0,"pois":[""]}]},"sessionTheme":{"name":"","bg":"#0c0e13","surface":"#141821","surfaceAlt":"#1b212e","surfaceElev":"#222938","text":"#e8ecf2","muted":"#8b95a7","accent":"#d97706","accent2":"#38bdf8","danger":"#ef4444","success":"#22c55e","border":"#2a3242","fontStyle":"sans"},"hudConfig":{"currency1Label":"Currency","currency1Symbol":"$","currency2Label":"Progress","currency2Symbol":"","localThreatLabel":"Threat","majorThreatLabel":"Crisis","commsLabel":"Journal","abilitiesLabel":"Abilities & Spells","zones":["Equipped","Pack","Stash"]},"character":{"name":"","alias":"","tier":"Tier 1","background":"","complication":"","currency1":25,"currency2":0,"localThreat":0,"majorThreat":0,"harmTier":0,"locationId":"loc_1","transportName":"","transportLocationId":"loc_1","skills":[{"name":"","value":40}],"injuries":[]},"inventory":[{"name":"","zoneIdx":0,"concealed":false,"qty":1,"ammo":null,"maxAmmo":null,"condition":"Good","hot":false,"notes":""}],"abilities":[{"name":"","category":"Ability","cost":"Passive","effect":"","uses":null,"maxUses":null,"notes":""}],"storyArc":{"mode":"sandbox","currentChapter":1,"totalChapters":6,"chapterTitle":"","chapterGoal":"","completed":false},"locations":[{"id":"loc_1","name":"","subtitle":"","x":25,"y":36,"faction":"","threat":1,"surveillance":"","connections":["loc_2"],"pois":[""]}],"npcs":[{"name":"","role":"","faction":"","trust":10,"status":"ALIVE","location":"","debt":"","notes":""}],"messages":[{"sender":"","text":""}],"scanner":[{"headline":"","detail":""}],"jobs":[{"title":"","client":"","locationId":"","pay":"","status":"ACTIVE","notes":""}],"openingScene":{"present_npcs":[""],"objective":"","facts":[""]},"openingChoices":["Bold first move","Clever/sneaky move","Social/gather info move"],"openingNarrative":"A punchy, immersive 2-3 paragraph opening scene strictly following the active narration perspective, dropping the protagonist right into an active moment with an NPC or immediate hook."}`;
+{"worldName":"","manifest":{"worldName":"","theme":{"bg":"#0c0e13","surface":"#141821","text":"#e8ecf2","accent":"#d97706","danger":"#ef4444","fontStyle":"sans"},"hudConfig":{"currency1Label":"Currency","currency1Symbol":"$","currency2Label":"Progress","currency2Symbol":"","localThreatLabel":"Threat","majorThreatLabel":"Crisis","commsLabel":"Journal","abilitiesLabel":"Abilities & Spells","zones":["Equipped","Pack","Stash"]},"map":[{"id":"loc_1","name":"","x":25,"y":36,"connections":["loc_2"],"status":"Safe Hub","description":"","faction":"","threat":0,"pois":[""]}]},"sessionTheme":{"name":"","bg":"#0c0e13","surface":"#141821","surfaceAlt":"#1b212e","surfaceElev":"#222938","text":"#e8ecf2","muted":"#8b95a7","accent":"#d97706","accent2":"#38bdf8","danger":"#ef4444","success":"#22c55e","border":"#2a3242","fontStyle":"sans"},"hudConfig":{"currency1Label":"Currency","currency1Symbol":"$","currency2Label":"Progress","currency2Symbol":"","localThreatLabel":"Threat","majorThreatLabel":"Crisis","commsLabel":"Journal","abilitiesLabel":"Abilities & Spells","zones":["Equipped","Pack","Stash"]},"character":{"name":"","alias":"","tier":"Tier 1","background":"","complication":"","currency1":25,"currency2":0,"localThreat":0,"majorThreat":0,"harmTier":0,"locationId":"loc_1","transportName":"","transportLocationId":"loc_1","skills":[{"name":"","value":40}],"injuries":[]},"inventory":[{"name":"","zoneIdx":0,"concealed":false,"qty":1,"ammo":null,"maxAmmo":null,"condition":"Good","hot":false,"notes":""}],"abilities":[{"name":"","category":"Ability","cost":"Passive","effect":"","uses":null,"maxUses":null,"notes":""}],"storyArc":{"mode":"sandbox","currentChapter":1,"totalChapters":6,"chapterTitle":"","chapterGoal":"","completed":false},"director":{"canonLocks":["3-4 ultra-short unbreakable tone/magic/plot boundaries from RULES & WORLD","Keep boss items with their owners until finale","Do not invent new MacGuffins"],"stageTruth":"1-2 sentence GM-only truth anchor for current stage/twist (what is really where and what remains unrevealed)","offscreenThreads":["Up to 4 active off-screen rivals, NPCs, or clues moving in the background"]},"clocks":[{"name":"Short Clock Name","segments":4,"filled":0,"kind":"danger","trigger":"Concise 1-line fallout when filled","completed":false}],"locations":[{"id":"loc_1","name":"","subtitle":"","x":25,"y":36,"faction":"","threat":1,"surveillance":"","connections":["loc_2"],"pois":[""]}],"npcs":[{"name":"","role":"","faction":"","trust":10,"attitude":0,"status":"ALIVE","location":"","locationId":"loc_1","wants":"","knowsAboutPC":"","voiceNote":"","debt":"","notes":""}],"looseEnds":[{"title":"","locationId":"loc_1","status":"NEW","detail":""}],"messages":[{"sender":"","text":""}],"scanner":[{"headline":"","detail":""}],"jobs":[{"title":"","client":"","locationId":"","pay":"","status":"ACTIVE","notes":""}],"openingScene":{"present_npcs":[""],"objective":"","facts":[""]},"openingChoices":["Bold first move","Clever/sneaky move","Social/gather info move"],"openingNarrative":"A punchy, immersive 2-3 paragraph opening scene strictly following the active narration perspective, dropping the protagonist right into an active moment with an NPC or immediate hook."}`;
 
 export function toFiniteInt(v: unknown): number | null {
   if (typeof v === 'number') {
@@ -105,6 +123,60 @@ export function advanceClock(clock: GameClock, deltaMin: number): void {
   clock.minutes = total;
 }
 
+export interface DaylightMeta {
+  band: string;
+  label: string;
+  gradient: string;
+}
+
+export function getDaylightMeta(minutesOfDay: number): DaylightMeta {
+  const m = ((Math.round(Number(minutesOfDay) || 0) % 1440) + 1440) % 1440;
+  if (m <= 299) {
+    return {
+      band: 'DEEP NIGHT (pitch dark, curfew/quiet)',
+      label: 'Deep Night',
+      gradient: 'linear-gradient(90deg, #1e1b4b, #0f172a)',
+    };
+  }
+  if (m <= 449) {
+    return {
+      band: 'DAWN (early grey light)',
+      label: 'Dawn',
+      gradient: 'linear-gradient(90deg, #9a3412, #f59e0b)',
+    };
+  }
+  if (m <= 719) {
+    return {
+      band: 'MORNING (daylight)',
+      label: 'Morning',
+      gradient: 'linear-gradient(90deg, #0284c7, #38bdf8)',
+    };
+  }
+  if (m <= 1019) {
+    return {
+      band: 'AFTERNOON (daylight)',
+      label: 'Afternoon',
+      gradient: 'linear-gradient(90deg, #0369a1, #eab308)',
+    };
+  }
+  if (m <= 1169) {
+    return {
+      band: 'DUSK (twilight, lanterns lighting)',
+      label: 'Dusk',
+      gradient: 'linear-gradient(90deg, #c2410c, #581c87)',
+    };
+  }
+  return {
+    band: 'NIGHT (darkness, patrols/lanterns)',
+    label: 'Night',
+    gradient: 'linear-gradient(90deg, #0f172a, #1d4ed8)',
+  };
+}
+
+export function getDaylightBand(minutesOfDay: number): string {
+  return getDaylightMeta(minutesOfDay).band;
+}
+
 export function formatMoney(val: number, symbol = 'gp'): string {
   const n = Math.round(Number(val) || 0);
   const abs = Math.abs(n).toLocaleString();
@@ -120,9 +192,29 @@ export function detectActiveWorldTitle(worldMd: string): string {
 
 export function stripThinkBlocks(raw: string): { text: string; isThinking: boolean } {
   const s = String(raw || '');
-  const cleaned = s.replace(/<think>[\s\S]*?<\/think>/gi, '');
-  const openIdx = cleaned.search(/<think>/i);
-  if (openIdx >= 0) return { text: cleaned.slice(0, openIdx).trim(), isThinking: true };
+  // Strip both <think>...</think> and <<<THINK>>>...<<<END_THINK>>> scratchpad blocks
+  let cleaned = s
+    .replace(/<<<THINK>>>[\s\S]*?<<<END_THINK>>>/gi, '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '');
+
+  const openCustomIdx = cleaned.search(/<<<THINK>>>/i);
+  if (openCustomIdx >= 0) {
+    return { text: cleaned.slice(0, openCustomIdx).trim(), isThinking: true };
+  }
+  const openXmlIdx = cleaned.search(/<think>/i);
+  if (openXmlIdx >= 0) {
+    return { text: cleaned.slice(0, openXmlIdx).trim(), isThinking: true };
+  }
+  // Hide partial opening tag while streaming (e.g. "<<<TH" or "<thi") before it completes
+  const trimmed = cleaned.trimStart();
+  if (
+    trimmed.length > 0 &&
+    trimmed.length <= 11 &&
+    /^<{1,3}(?:T(?:H(?:I(?:N(?:K(?:>{0,3})?)?)?)?)?)?$/i.test(trimmed)
+  ) {
+    return { text: '', isThinking: true };
+  }
+  cleaned = cleaned.replace(/<<<END_THINK>>>/gi, '').replace(/<\/think>/gi, '');
   return { text: cleaned.trimStart(), isThinking: false };
 }
 
@@ -139,16 +231,16 @@ export function extractStreamingProse(raw: string): {
 
   let body = clean.trimStart();
 
-  // Decision-First streaming: hide <<<ROLL>>>...<<<PROSE>>> and <<<NARRATE>>> tags with zero flashing
+  // Decision-First streaming: hide <<<ROLL>>>...<<<PROSE>>>, <<<PROSE>>>, and <<<NARRATE>>> tags with zero flashing
   if (/^<<<ROLL>>>/i.test(body)) {
     const proseTag = body.match(/<<<PROSE>>>/i);
     if (!proseTag || proseTag.index === undefined) {
       return { prose: '', inStateBlock: false, isThinking: false, isCheckingRoll: true };
     }
     body = body.slice(proseTag.index + proseTag[0].length).replace(/^\r?\n+/, '');
-  } else if (/^<<<NARRATE>>>/i.test(body)) {
-    body = body.replace(/^<<<NARRATE>>>\s*/i, '');
-  } else if (body.length < 13 && body.startsWith('<')) {
+  } else if (/^<<<(?:NARRATE|PROSE)>>>/i.test(body)) {
+    body = body.replace(/^<<<(?:NARRATE|PROSE)>>>\s*/i, '');
+  } else if (body.length < 15 && body.startsWith('<')) {
     return { prose: '', inStateBlock: false, isThinking: false, isCheckingRoll: false };
   }
 
@@ -269,8 +361,10 @@ export function safeParseJson<T = Record<string, unknown>>(raw: string): T {
 
 export function sanitizeNarrativeProse(raw: string): string {
   let out = String(raw || '')
+    .replace(/<<<THINK>>>[\s\S]*?<<<END_THINK>>>/gi, '')
+    .replace(/<<<THINK>>>[\s\S]*$/i, '')
     .replace(/<<<STATE>>>[\s\S]*$/i, '')
-    .replace(/<<<(?:ROLL|PROSE|NARRATE|STATE|END)>>>/gi, '')
+    .replace(/<<<(?:THINK|END_THINK|ROLL|PROSE|NARRATE|STATE|END)>>>/gi, '')
     .replace(/\n*```(?:json|state)\s*[\s\S]*$/i, '')
     .replace(/\n*```[a-z0-9_-]*\s*$/i, '')
     .trim();
@@ -610,7 +704,7 @@ export function parseGameplayOutput(raw: string): ParsedTurnOutput {
     }
     text = text.slice(rollMatch[0].length).trimStart();
   } else {
-    text = text.replace(/^<<<NARRATE>>>\s*/i, '');
+    text = text.replace(/^<<<(?:NARRATE|PROSE)>>>\s*/i, '');
   }
 
   if (!frontRoll && (text.startsWith('{') || text.startsWith('```json'))) {
@@ -695,6 +789,7 @@ export function detectRiskyPlayerAction(text: string, isRoll: boolean): boolean 
 export function buildTurnRollReminder(opts: {
   isRoll: boolean;
   isFixState: boolean;
+  isCanonCheck?: boolean;
   combatActive: boolean;
   looksRisky: boolean;
   narrationPov?: NarrationPov;
@@ -704,15 +799,18 @@ export function buildTurnRollReminder(opts: {
       ? 'SECOND PERSON ("you"/"your")'
       : 'STRICT 3RD PERSON using the character name and he/she/they (never "you" outside NPC dialogue)';
   if (opts.isRoll) {
-    return `[D100 ROLL ALREADY RESOLVED ABOVE. Start Line 1 with <<<NARRATE>>>, narrate the immediate hit/miss outcome and consequences in ${povNote}, apply ammo/uses/harm/enemy updates in state_deltas, set pending_roll to null, and provide 3 choices. End with <<<STATE>>>...<<<END>>>.]`;
+    return `[D100 ROLL ALREADY RESOLVED ABOVE. Start with <<<THINK>>> (4 brief lines) <<<END_THINK>>> then <<<PROSE>>>, narrate the immediate hit/miss outcome and consequences in ${povNote}, apply ammo/uses/harm/enemy updates in state_deltas, set pending_roll to null, and provide 3 choices. End with <<<STATE>>>...<<<END>>>.]`;
+  }
+  if (opts.isCanonCheck) {
+    return `[/canon_check CONTINUITY AUDIT: Start Line 1 with <<<NARRATE>>>. Do NOT trigger a roll (set pending_roll: null). Output 2-3 crisp bullet points identifying any contradictions against canonLocks, stageTruth, clock/daylight, active clocks, or dropped NPCs (or confirming canon is clean), followed by 1 short paragraph in ${povNote} smoothly stitching the scene back onto canonical rails without erasing earned victories or gear. Emit clean corrective state_deltas (set_time, director_update, npcs_upsert, clocks_upsert, or item/injury cleanup) and 3 next-step choices. End with <<<STATE>>>...<<<END>>>.]`;
   }
   if (opts.isFixState) {
     return `[/fix_state CORRECTION: Start Line 1 with <<<NARRATE>>>, briefly acknowledge the correction in 1 sentence, apply the exact corrective changes in state_deltas (currency, items, abilities, location, injuries, NPCs, combat), set pending_roll to null, and provide 3 normal next-step choices. End with <<<STATE>>>...<<<END>>>.]`;
   }
   if (opts.combatActive || opts.looksRisky) {
-    return `[MANDATORY ROLL LOCK: The player's action involves combat, violence, stealth, magic/abilities under pressure, or high risk. Line 1 MUST start with <<<ROLL>>>{...}<<<PROSE>>>. Write ONLY a 2-sentence tense freeze right BEFORE the shot/strike/attempt lands. Do NOT narrate hit/miss, do NOT deduct ammo or uses, and set choices to [].]`;
+    return `[MANDATORY ROLL LOCK: The player's action involves combat, violence, stealth, magic/abilities under pressure, or high risk. Start with <<<THINK>>> (4 brief lines) <<<END_THINK>>> then immediately <<<ROLL>>>{...}<<<PROSE>>>. Write ONLY a 2-sentence tense freeze right BEFORE the shot/strike/attempt lands. Do NOT narrate hit/miss, do NOT deduct ammo or uses, and set choices to [].]`;
   }
-  return `[DECIDE FIRST ON LINE 1: Start Line 1 with <<<ROLL>>>{...}<<<PROSE>>> if the player's action involves real risk of failure (freezing in 2 sentences right BEFORE impact with choices: []), OR start Line 1 with <<<NARRATE>>> if safe/conversational—narrate ONLY the world/NPC reaction in ${povNote} without puppeteering the player, stop, and end with <<<STATE>>>...<<<END>>>.]`;
+  return `[SCRATCHPAD + DECIDE FIRST: Begin with <<<THINK>>> (4 brief lines: Echo, Subtext, World, Edge) <<<END_THINK>>> then immediately <<<ROLL>>>{...}<<<PROSE>>> if the player's action involves real risk of failure (freezing in 2 sentences right BEFORE impact with choices: []), OR <<<PROSE>>> if safe/conversational—narrate ONLY the world/NPC reaction in ${povNote} without puppeteering the player, close on a concrete tension detail, and end with <<<STATE>>>...<<<END>>>.]`;
 }
 
 export interface ParsedDiceExpr {
@@ -805,6 +903,74 @@ export function buildResolvedRollPrompt(
   return `[D100 ROLL RESOLVED] Skill: ${verdict.skill} | Target: ${verdict.target}% | Rolled: ${verdict.roll} | Result: ${verdict.outcome}. Stakes: ${stakes}. Narrate the immediate outcome and consequences.${combatNote}`;
 }
 
+const SKILL_STOP_WORDS = new Set([
+  'and',
+  'the',
+  'for',
+  'with',
+  'check',
+  'roll',
+  'test',
+  'skill',
+  'save',
+  'attempt',
+  'general',
+  'action',
+]);
+
+const SKILL_SYNONYM_GROUPS: string[][] = [
+  ['melee', 'brawn', 'brawl', 'blade', 'sword', 'axe', 'strike', 'fight', 'grapple', 'combat', 'strength', 'muscle', 'close'],
+  ['ranged', 'reflex', 'firearm', 'firearms', 'gun', 'guns', 'shoot', 'shooting', 'aim', 'bow', 'pistol', 'rifle', 'marksmanship', 'dodge', 'agility'],
+  ['stealth', 'trap', 'traps', 'sneak', 'hide', 'lock', 'locks', 'lockpick', 'lockpicking', 'thievery', 'sleight', 'shadow', 'infiltrat', 'silent'],
+  ['arcana', 'magic', 'spell', 'spells', 'ritual', 'occult', 'lore', 'tech', 'cyber', 'hack', 'hacking', 'netrun', 'craft', 'tinker', 'gadget', 'mechan', 'hardware', 'repair', 'science', 'medicine', 'med'],
+  ['survival', 'perception', 'scout', 'track', 'tracking', 'spot', 'search', 'recon', 'optics', 'wilderness', 'sense', 'notice', 'alert', 'investigat'],
+  ['persuasion', 'guile', 'social', 'charm', 'bluff', 'decept', 'intimidat', 'barter', 'streetwise', 'fixer', 'speech', 'diplom', 'negotiate', 'deceive', 'lie'],
+];
+
+function tokenizeSkillName(name: string): string[] {
+  return String(name || '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3 && !SKILL_STOP_WORDS.has(t));
+}
+
+function scoreSkillTokenOverlap(reqTokens: string[], sheetTokens: string[]): number {
+  if (!reqTokens.length || !sheetTokens.length) return 0;
+  let score = 0;
+  for (const rt of reqTokens) {
+    let bestTokenScore = 0;
+    for (const st of sheetTokens) {
+      if (rt === st) {
+        bestTokenScore = Math.max(bestTokenScore, 10);
+      } else if (
+        rt.length >= 4 &&
+        st.length >= 4 &&
+        (st.startsWith(rt.slice(0, 4)) ||
+          rt.startsWith(st.slice(0, 4)) ||
+          rt.includes(st) ||
+          st.includes(rt))
+      ) {
+        bestTokenScore = Math.max(bestTokenScore, 6);
+      } else {
+        for (const group of SKILL_SYNONYM_GROUPS) {
+          const rtIn = group.some((g) =>
+            rt === g || (rt.length >= 4 && g.length >= 4 && (rt.startsWith(g) || g.startsWith(rt)))
+          );
+          const stIn = group.some((g) =>
+            st === g || (st.length >= 4 && g.length >= 4 && (st.startsWith(g) || g.startsWith(st)))
+          );
+          if (rtIn && stIn) {
+            bestTokenScore = Math.max(bestTokenScore, 4);
+            break;
+          }
+        }
+      }
+    }
+    score += bestTokenScore;
+  }
+  return score;
+}
+
 export function resolvePendingRollFromSheet(
   pendingRoll: PendingRoll,
   character: CharacterSheet
@@ -812,7 +978,7 @@ export function resolvePendingRollFromSheet(
   const rawSkill = String(pendingRoll.skill || 'General Check').trim();
   const norm = rawSkill.toLowerCase();
 
-  // Find authoritative skill value on the character sheet
+  // Find authoritative skill value on the character sheet (exact -> substring -> scored token overlap)
   const skills = character.skills || [];
   let matched = skills.find((s) => s.name.toLowerCase() === norm);
   if (!matched) {
@@ -822,11 +988,16 @@ export function resolvePendingRollFromSheet(
     });
   }
   if (!matched) {
-    const tokens = norm.split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
-    matched = skills.find((s) => {
-      const sn = s.name.toLowerCase();
-      return tokens.some((tok) => sn.includes(tok));
-    });
+    const reqTokens = tokenizeSkillName(norm);
+    let bestScore = 0;
+    for (const sk of skills) {
+      const sheetTokens = tokenizeSkillName(sk.name);
+      const sc = scoreSkillTokenOverlap(reqTokens, sheetTokens);
+      if (sc > bestScore) {
+        bestScore = sc;
+        matched = sk;
+      }
+    }
   }
 
   const basePct = clamp(matched ? Math.round(matched.value) : 45, 5, 95);
@@ -991,6 +1162,329 @@ export function normalizeStoryArc(raw: unknown, prev?: StoryArcState | null): St
   };
 }
 
+export function defaultDirectorBoard(): DirectorBoard {
+  return {
+    canonLocks: [],
+    stageTruth: '',
+    offscreenThreads: [],
+  };
+}
+
+export function normalizeDirectorBoard(
+  raw: unknown,
+  prev?: DirectorBoard | null
+): DirectorBoard {
+  const base = prev
+    ? {
+        canonLocks: Array.isArray(prev.canonLocks) ? [...prev.canonLocks] : [],
+        stageTruth: typeof prev.stageTruth === 'string' ? prev.stageTruth : '',
+        offscreenThreads: Array.isArray(prev.offscreenThreads) ? [...prev.offscreenThreads] : [],
+      }
+    : defaultDirectorBoard();
+
+  const cleanList = (arr: unknown, limit: number, maxLen: number): string[] => {
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of arr) {
+      const s = String(item || '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+      if (!s) continue;
+      const key = s.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(s);
+      if (out.length >= limit) break;
+    }
+    return out;
+  };
+
+  if (!raw || typeof raw !== 'object') {
+    return {
+      canonLocks: cleanList(base.canonLocks, 6, 180),
+      stageTruth: String(base.stageTruth || '').trim().slice(0, 320),
+      offscreenThreads: cleanList(base.offscreenThreads, 4, 160),
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  const canonLocks = Array.isArray(obj.canonLocks)
+    ? cleanList(obj.canonLocks, 6, 180)
+    : cleanList(base.canonLocks, 6, 180);
+  const stageTruth =
+    typeof obj.stageTruth === 'string'
+      ? obj.stageTruth.replace(/\s+/g, ' ').trim().slice(0, 320)
+      : String(base.stageTruth || '').trim().slice(0, 320);
+  const offscreenThreads = Array.isArray(obj.offscreenThreads)
+    ? cleanList(obj.offscreenThreads, 4, 160)
+    : cleanList(base.offscreenThreads, 4, 160);
+
+  return { canonLocks, stageTruth, offscreenThreads };
+}
+
+export const CLOCK_KIND_COLORS: Record<ProgressClockKind, string> = {
+  danger: '#ef4444',
+  rival: '#f59e0b',
+  opportunity: '#38bdf8',
+};
+
+export function normalizeClockSegments(raw: unknown, fallback: 4 | 6 | 8 = 6): 4 | 6 | 8 {
+  const n = toFiniteInt(raw);
+  if (n === 4 || n === 6 || n === 8) return n;
+  if (n !== null) {
+    if (n <= 4) return 4;
+    if (n <= 6) return 6;
+    return 8;
+  }
+  return fallback;
+}
+
+export function normalizeClockKind(
+  raw: unknown,
+  fallback: ProgressClockKind = 'danger'
+): ProgressClockKind {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'danger' || s === 'threat' || s === 'crisis') return 'danger';
+  if (s === 'rival' || s === 'faction' || s === 'race') return 'rival';
+  if (s === 'opportunity' || s === 'ally' || s === 'progress' || s === 'investigation') {
+    return 'opportunity';
+  }
+  return fallback;
+}
+
+export function normalizeProgressClock(
+  raw: unknown,
+  prev?: ProgressClock | null
+): ProgressClock | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const name = String(obj.name || prev?.name || '').replace(/\s+/g, ' ').trim().slice(0, 64);
+  if (!name) return null;
+  const segments = normalizeClockSegments(obj.segments, prev?.segments ?? 6);
+  const parsedFilled = toFiniteInt(obj.filled);
+  const filled = clamp(parsedFilled !== null ? parsedFilled : prev?.filled ?? 0, 0, segments);
+  const kind = normalizeClockKind(obj.kind, prev?.kind ?? 'danger');
+  const trigger = String(obj.trigger ?? prev?.trigger ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
+  const completed = Boolean(obj.completed) || filled >= segments;
+  const lastTickedTurn = toFiniteInt(obj.lastTickedTurn) ?? prev?.lastTickedTurn;
+  return {
+    id: String(obj.id || prev?.id || uid('clk')),
+    name,
+    segments,
+    filled,
+    kind,
+    trigger,
+    completed,
+    ...(lastTickedTurn !== undefined && lastTickedTurn !== null ? { lastTickedTurn } : {}),
+  };
+}
+
+export function buildClockWedgePaths(
+  segments: 4 | 6 | 8 | number,
+  radius = 8,
+  cx = 9,
+  cy = 9
+): string[] {
+  const count = normalizeClockSegments(segments, 6);
+  const paths: string[] = [];
+  const startOffset = -Math.PI / 2;
+  const step = (Math.PI * 2) / count;
+  const fmt = (n: number) => Number(n.toFixed(2));
+  for (let i = 0; i < count; i++) {
+    const a1 = startOffset + i * step;
+    const a2 = startOffset + (i + 1) * step;
+    const x1 = fmt(cx + radius * Math.cos(a1));
+    const y1 = fmt(cy + radius * Math.sin(a1));
+    const x2 = fmt(cx + radius * Math.cos(a2));
+    const y2 = fmt(cy + radius * Math.sin(a2));
+    paths.push(`M ${cx} ${cy} L ${x1} ${y1} A ${radius} ${radius} 0 0 1 ${x2} ${y2} Z`);
+  }
+  return paths;
+}
+
+export function renderClockSvg(
+  filled: number,
+  segments: 4 | 6 | 8 | number,
+  color: string
+): string {
+  const count = normalizeClockSegments(segments, 6);
+  const clampedFilled = clamp(Math.round(Number(filled) || 0), 0, count);
+  const safeColor = /^#[0-9a-fA-F]{3,8}$|^var\(--[a-zA-Z0-9-]+\)$/.test(String(color || '').trim())
+    ? String(color).trim()
+    : '#ef4444';
+  const wedges = buildClockWedgePaths(count, 8, 9, 9);
+  const paths = wedges
+    .map((d, idx) => {
+      const fill = idx < clampedFilled ? safeColor : '#1b212e';
+      return `<path d="${d}" fill="${fill}" stroke="#0c0e13" stroke-width="1" stroke-linejoin="round" />`;
+    })
+    .join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">${paths}<circle cx="9" cy="9" r="8" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1" /></svg>`;
+}
+
+export const NPC_ATTITUDE_LABELS: Record<number, string> = {
+  [-2]: 'Hostile',
+  [-1]: 'Guarded',
+  [0]: 'Neutral',
+  [1]: 'Warm',
+  [2]: 'Loyal',
+};
+
+export function inferNpcAttitudeFromTrust(trust: number): number {
+  const t = Number.isFinite(trust) ? trust : 0;
+  if (t >= 35) return 2;
+  if (t >= 10) return 1;
+  if (t <= -35) return -2;
+  if (t <= -10) return -1;
+  return 0;
+}
+
+export function clampNpcAttitude(raw: unknown, fallback = 0): number {
+  const parsed = toFiniteInt(raw);
+  if (parsed !== null) return clamp(parsed, -2, 2);
+  if (typeof raw === 'string') {
+    const s = raw.trim().toLowerCase();
+    if (s === 'hostile') return -2;
+    if (s === 'guarded' || s === 'wary' || s === 'cold') return -1;
+    if (s === 'neutral') return 0;
+    if (s === 'warm' || s === 'friendly') return 1;
+    if (s === 'loyal' || s === 'allied' || s === 'devoted') return 2;
+  }
+  return clamp(Math.round(fallback), -2, 2);
+}
+
+export function getNpcAttitudeLabel(attitude: number | undefined): string {
+  const level = clampNpcAttitude(attitude, 0);
+  return NPC_ATTITUDE_LABELS[level] || 'Neutral';
+}
+
+export function getNpcMonogram(name: string): string {
+  const cleaned = String(name || '')
+    .replace(/["'“”‘’()]/g, ' ')
+    .replace(/\b(dr|mr|mrs|ms|capt|captain|det|detective|sir|lady|lord|old|brother|sister|father|mother)\.?(\s+)/gi, ' ')
+    .replace(/[^A-Za-z0-9\s-]/g, ' ')
+    .trim();
+  const words = cleaned.split(/[\s-]+/).filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0]}${words[words.length - 1][0]}`.toUpperCase();
+  }
+  if (words.length === 1) {
+    return words[0].slice(0, 2).toUpperCase();
+  }
+  return 'NP';
+}
+
+export function normalizeLooseEndStatus(
+  raw: unknown,
+  fallback: LooseEndStatus = 'NEW'
+): LooseEndStatus {
+  const s = String(raw || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (s === 'HOT' || s === 'ACTIVE' || s === 'URGENT') return 'HOT';
+  if (s === 'PAID_OFF' || s === 'PAIDOFF' || s === 'RESOLVED' || s === 'TRIGGERED') {
+    return 'PAID_OFF';
+  }
+  if (s === 'NEW' || s === 'OPEN') return 'NEW';
+  return fallback;
+}
+
+export function normalizeLooseEnd(
+  raw: unknown,
+  locations: LocationNode[] = [],
+  prev?: LooseEndEntry | null
+): LooseEndEntry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const title = String(obj.title || prev?.title || '').replace(/\s+/g, ' ').trim().slice(0, 96);
+  if (!title) return null;
+  const status = normalizeLooseEndStatus(obj.status, prev?.status ?? 'NEW');
+  let locationId: string | null = prev?.locationId ?? null;
+  if (obj.locationId === null || obj.locationId === '') {
+    locationId = null;
+  } else if (typeof obj.locationId === 'string' && obj.locationId.trim()) {
+    locationId = locations.length
+      ? resolveLocationRef(obj.locationId, locations) || null
+      : obj.locationId.trim();
+  }
+  const detail = String(obj.detail ?? prev?.detail ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180);
+  return {
+    id: String(obj.id || prev?.id || uid('le')),
+    title,
+    locationId,
+    status,
+    detail,
+  };
+}
+
+export function isNpcAlive(npc: Pick<NpcRecord, 'status'>): boolean {
+  return !/^(dead|deceased|killed|slain)$/i.test(String(npc.status || '').trim());
+}
+
+export function hasBoardNotification(camp: Campaign | null | undefined): boolean {
+  if (!camp) return false;
+  const hasHotLooseEnd = (camp.looseEnds || []).some((le) => le.status === 'HOT');
+  if (hasHotLooseEnd) return true;
+  if (camp.turnCount > 0) {
+    return (camp.npcs || []).some((npc) => npc.lastShiftedTurn === camp.turnCount);
+  }
+  return false;
+}
+
+const MAP_HOT_STOP_WORDS = new Set([
+  'the',
+  'and',
+  'old',
+  'new',
+  'camp',
+  'village',
+  'trail',
+  'town',
+  'city',
+  'district',
+  'sector',
+  'station',
+  'level',
+  'zone',
+]);
+
+export function isMapNodeHot(
+  loc: LocationNode,
+  looseEnds: LooseEndEntry[] = [],
+  clocks: ProgressClock[] = []
+): { hot: boolean; tone: 'crimson' | 'amber' | null; reason: string | null } {
+  const hotLooseEnd = (looseEnds || []).find(
+    (le) => le.status === 'HOT' && le.locationId === loc.id
+  );
+  if (hotLooseEnd) {
+    return { hot: true, tone: 'crimson', reason: hotLooseEnd.title };
+  }
+
+  const locNameLower = String(loc.name || '').toLowerCase();
+  const locTokens = `${loc.name || ''} ${loc.id || ''}`
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 5 && !MAP_HOT_STOP_WORDS.has(t));
+
+  const dangerClock = (clocks || []).find((clk) => {
+    if (clk.completed || clk.kind !== 'danger') return false;
+    const hay = `${clk.name} ${clk.trigger}`.toLowerCase();
+    if (locNameLower.length >= 4 && hay.includes(locNameLower)) return true;
+    return locTokens.some((tok) => hay.includes(tok));
+  });
+  if (dangerClock) {
+    return { hot: true, tone: 'crimson', reason: dangerClock.name };
+  }
+
+  if ((loc.threat || 0) >= 3) {
+    return { hot: true, tone: 'amber', reason: `Threat ${loc.threat}/5` };
+  }
+
+  return { hot: false, tone: null, reason: null };
+}
+
 export function buildEmptyCampaign(
   slotId: number,
   defaults?: { rulesMd?: string; worldMd?: string }
@@ -1040,8 +1534,11 @@ export function buildEmptyCampaign(
     inventory: [],
     abilities: [],
     storyArc: defaultStoryArc(),
+    director: defaultDirectorBoard(),
+    clocks: [],
     locations: [],
     npcs: [],
+    looseEnds: [],
     messages: [],
     scanner: [],
     jobs: [],
@@ -1055,6 +1552,7 @@ export function buildEmptyCampaign(
     activeShop: null,
     pendingRoll: null,
     chat: [],
+    checkpoints: [],
     undoStack: [],
     obituary: null,
   };
@@ -1304,6 +1802,18 @@ export function ensureCampaignFields(
     .map((ab) => normalizeAbilityEntry(ab))
     .filter((ab): ab is AbilityEntry => Boolean(ab));
   camp.storyArc = normalizeStoryArc(camp.storyArc);
+  camp.director = normalizeDirectorBoard(camp.director);
+  if (!Array.isArray(camp.clocks)) camp.clocks = [];
+  const seenClocks = new Set<string>();
+  camp.clocks = camp.clocks
+    .map((clk) => normalizeProgressClock(clk))
+    .filter((clk): clk is ProgressClock => {
+      if (!clk) return false;
+      const key = clk.name.toLowerCase();
+      if (seenClocks.has(key)) return false;
+      seenClocks.add(key);
+      return true;
+    });
 
   if (!Array.isArray(camp.locations)) camp.locations = [];
   camp.locations = normalizeLocationGraph(camp.locations, ch.locationId);
@@ -1322,7 +1832,42 @@ export function ensureCampaignFields(
   if (!Array.isArray(camp.npcs)) camp.npcs = [];
   camp.npcs.forEach((n) => {
     n.trust = clamp(toFiniteInt(n.trust) ?? 0, -100, 100);
+    if (n.attitude === undefined || n.attitude === null) {
+      n.attitude = inferNpcAttitudeFromTrust(n.trust);
+    } else {
+      n.attitude = clampNpcAttitude(n.attitude, 0);
+    }
+    if (n.locationId === null) {
+      n.locationId = null;
+    } else if (typeof n.locationId === 'string' && n.locationId.trim()) {
+      n.locationId = camp.locations.length
+        ? resolveLocationRef(n.locationId, camp.locations) || null
+        : n.locationId.trim();
+    } else if (n.location && camp.locations.length) {
+      n.locationId = resolveLocationRef(n.location, camp.locations) || null;
+    } else {
+      n.locationId = null;
+    }
+    if (n.locationId && !n.location) {
+      const locMatch = camp.locations.find((l) => l.id === n.locationId);
+      if (locMatch) n.location = locMatch.name;
+    }
+    n.wants = String(n.wants || '').trim().slice(0, 180);
+    n.knowsAboutPC = String(n.knowsAboutPC || '').trim().slice(0, 180);
+    n.voiceNote = String(n.voiceNote || '').trim().slice(0, 140);
   });
+  if (!Array.isArray(camp.looseEnds)) camp.looseEnds = [];
+  const seenLooseEnds = new Set<string>();
+  camp.looseEnds = camp.looseEnds
+    .map((le) => normalizeLooseEnd(le, camp.locations))
+    .filter((le): le is LooseEndEntry => {
+      if (!le) return false;
+      const key = le.title.toLowerCase();
+      if (seenLooseEnds.has(key)) return false;
+      seenLooseEnds.add(key);
+      return true;
+    })
+    .slice(0, 6);
   if (!Array.isArray(camp.messages)) camp.messages = [];
   if (!Array.isArray(camp.scanner)) camp.scanner = [];
   if (!Array.isArray(camp.jobs)) camp.jobs = [];
@@ -1330,6 +1875,14 @@ export function ensureCampaignFields(
   if (!Array.isArray(camp.suggestedChoices)) camp.suggestedChoices = [];
   if (!Array.isArray(camp.recentTransactions)) camp.recentTransactions = [];
   if (!Array.isArray(camp.undoStack)) camp.undoStack = [];
+  if (!Array.isArray(camp.checkpoints)) {
+    camp.checkpoints = [];
+  } else {
+    camp.checkpoints = camp.checkpoints
+      .map((cp) => normalizeBeatCheckpoint(cp))
+      .filter((cp): cp is BeatCheckpoint => cp !== null)
+      .slice(-MAX_BEAT_CHECKPOINTS);
+  }
   if (!Array.isArray(camp.lorebook)) camp.lorebook = [];
   if (!Array.isArray(camp.chronicle)) camp.chronicle = [];
   if (!Array.isArray(camp.graveyard)) camp.graveyard = [];
@@ -1341,6 +1894,161 @@ export function ensureCampaignFields(
     camp.activeShop = normalizeShopOffer(camp.activeShop);
   }
   return camp;
+}
+
+export const MAX_BEAT_CHECKPOINTS = 8;
+
+export function formatClockTimeOnly(minutes: number): string {
+  const safe = Number.isFinite(minutes) ? Math.round(minutes) : 540;
+  const wrapped = ((safe % 1440) + 1440) % 1440;
+  const hh = String(Math.floor(wrapped / 60)).padStart(2, '0');
+  const mm = String(wrapped % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function normalizeBeatCheckpoint(raw: unknown): BeatCheckpoint | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const snapshotJson = typeof obj.snapshotJson === 'string' ? obj.snapshotJson : '';
+  if (!snapshotJson || snapshotJson.length < 2) return null;
+  const label = String(obj.label || '').trim().slice(0, 96) || 'Checkpoint';
+  const day = Math.max(1, toFiniteInt(obj.day) ?? 1);
+  const rawTime = String(obj.timeStr || '').trim();
+  const timeStr = /^\d{1,2}:\d{2}$/.test(rawTime) ? rawTime.padStart(5, '0') : '09:00';
+  const locationName = String(obj.locationName || '').trim().slice(0, 72) || 'Unknown';
+  const turnCount = Math.max(0, toFiniteInt(obj.turnCount) ?? 0);
+  const id = String(obj.id || '').trim() || uid('cp');
+  return {
+    id,
+    day,
+    timeStr,
+    locationName,
+    label,
+    turnCount,
+    snapshotJson,
+  };
+}
+
+export function createBeatCheckpoint(camp: Campaign, label: string): BeatCheckpoint {
+  if (!Array.isArray(camp.checkpoints)) camp.checkpoints = [];
+  const day = Math.max(1, Math.round(camp.clock?.day || 1));
+  const timeStr = formatClockTimeOnly(camp.clock?.minutes ?? 540);
+  const curLoc = (camp.locations || []).find((l) => l.id === camp.character?.locationId);
+  const locationName = (curLoc?.name || camp.worldName || 'Unknown').trim().slice(0, 72);
+  const cleanLabel = String(label || '').trim().slice(0, 96) || `Beat · Turn ${camp.turnCount || 0}`;
+  const snapshotPayload = {
+    ...camp,
+    checkpoints: [],
+    undoStack: [],
+  };
+  const cp: BeatCheckpoint = {
+    id: uid('cp'),
+    day,
+    timeStr,
+    locationName,
+    label: cleanLabel,
+    turnCount: Math.max(0, Math.round(camp.turnCount || 0)),
+    snapshotJson: JSON.stringify(snapshotPayload),
+  };
+  camp.checkpoints.push(cp);
+  if (camp.checkpoints.length > MAX_BEAT_CHECKPOINTS) {
+    camp.checkpoints = camp.checkpoints.slice(-MAX_BEAT_CHECKPOINTS);
+  }
+  return cp;
+}
+
+export function restoreBeatCheckpoint(camp: Campaign, checkpointId: string): Campaign | null {
+  const list = Array.isArray(camp.checkpoints) ? camp.checkpoints : [];
+  const idx = list.findIndex((c) => c.id === checkpointId);
+  if (idx < 0) return null;
+  const target = list[idx];
+  try {
+    const parsed = JSON.parse(target.snapshotJson) as Campaign;
+    if (!parsed || typeof parsed !== 'object') return null;
+    parsed.slotId = camp.slotId;
+    parsed.checkpoints = list.slice(0, idx + 1);
+    parsed.undoStack = [];
+    parsed.updatedAt = Date.now();
+    return ensureCampaignFields(parsed, {
+      rulesMd: camp.rulesMd,
+      worldMd: camp.worldMd,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export interface BeforeTurnCheckpointMeta {
+  chapter: number;
+  locationId: string;
+  locationName: string;
+  wasSafeHub: boolean;
+  completedClockIds: Set<string>;
+}
+
+export function captureBeforeTurnCheckpointMeta(camp: Campaign): BeforeTurnCheckpointMeta {
+  const curLoc = (camp.locations || []).find((l) => l.id === camp.character?.locationId);
+  return {
+    chapter: camp.storyArc?.currentChapter || 1,
+    locationId: camp.character?.locationId || '',
+    locationName: curLoc?.name || camp.worldName || 'Safe Hub',
+    wasSafeHub: Boolean(curLoc && (curLoc.threat || 0) === 0),
+    completedClockIds: new Set((camp.clocks || []).filter((c) => c.completed).map((c) => c.id)),
+  };
+}
+
+export function maybeCaptureAutoCheckpoints(
+  camp: Campaign,
+  before: BeforeTurnCheckpointMeta
+): BeatCheckpoint[] {
+  const created: BeatCheckpoint[] = [];
+
+  // 1) Story stage / chapter advanced
+  const nextChapter = camp.storyArc?.currentChapter || 1;
+  if (nextChapter > before.chapter) {
+    created.push(createBeatCheckpoint(camp, `Stage ${nextChapter} Started`));
+  }
+
+  // 2) Clock filled and triggered fallout
+  (camp.clocks || []).forEach((clk) => {
+    if (clk.completed && !before.completedClockIds.has(clk.id)) {
+      created.push(createBeatCheckpoint(camp, `Clock Triggered: ${clk.name}`));
+    }
+  });
+
+  // 3) Player departed a threat === 0 Safe Hub into a danger district (threat > 0)
+  if (before.wasSafeHub && camp.character?.locationId && camp.character.locationId !== before.locationId) {
+    const nextLoc = (camp.locations || []).find((l) => l.id === camp.character.locationId);
+    if (nextLoc && (nextLoc.threat || 0) > 0) {
+      created.push(createBeatCheckpoint(camp, `Departed ${before.locationName} → ${nextLoc.name}`));
+    }
+  }
+
+  return created;
+}
+
+export const CHRONICLE_COMPRESS_SYSTEM_PROMPT = `You are a terse tabletop RPG continuity archivist. NEVER write vague literary summaries or poetic recaps. Extract ONLY concrete causal facts and fallout so future GM turns never forget items, wounds, allies, witnesses, or broken promises. Return ONLY valid JSON.`;
+
+export function buildChronicleCompressPrompt(
+  startTurn: number,
+  endTurn: number,
+  transcript: string
+): string {
+  return `Compress turns ${startTurn}–${endTurn} into strict causal facts and fallout.
+NEVER write vague literary summaries (e.g. "things got tense", "the hero explored the area").
+
+Return ONLY valid JSON with this exact schema:
+{"chronicle_entry":"FACTS: <concrete outcomes, items gained/lost, locations changed>\\nRELATIONS: <NPCs helped, angered, killed, or alerted>\\nEVIDENCE: <witnesses, clues left behind, or promises made>","lore_updates":[{"title":"","keywords":[""],"summary":""}],"npc_notes":[{"name":"","note":""}]}
+
+STRICT RULES FOR chronicle_entry:
+- Must contain ALL THREE labeled lines separated by \\n:
+  FACTS: concrete outcomes, items gained/lost, locations changed.
+  RELATIONS: NPCs helped, angered, killed, or alerted.
+  EVIDENCE: witnesses, clues left behind, or promises made.
+- Keep each line razor-sharp (1–2 short clauses, exact names/numbers/places). If nothing applies to a line, write "None."
+
+TRANSCRIPT:
+${transcript}`;
 }
 
 export function selectRelevantLore(camp: Campaign, userText: string) {
@@ -1400,27 +2108,51 @@ export function buildCompactStateSnapshot(camp: Campaign, compactMode = true) {
       .map((j) => j.client.toLowerCase())
   );
 
-  const nearbyNpcs = camp.npcs
-    .filter(
-      (n) =>
-        !compactMode ||
-        presentNames.has(n.name.toLowerCase()) ||
-        activeJobClients.has(n.name.toLowerCase()) ||
-        Boolean(n.debt && n.debt.trim()) ||
-        (curLoc && (n.location || '').toLowerCase().includes(curLoc.name.toLowerCase()))
-    )
-    .slice(0, compactMode ? 10 : 18)
-    .map((n) => ({
-      name: n.name,
-      role: n.role,
-      trust: n.trust,
-      status: n.status,
-      ...(n.debt && n.debt.trim() ? { debt: n.debt.trim().slice(0, 80) } : {}),
-      notes: (n.notes || '').slice(0, 90),
+  const rankedNpcs = [...camp.npcs]
+    .filter((n) => isNpcAlive(n))
+    .sort((a, b) => {
+      const score = (n: NpcRecord) => {
+        let s = 0;
+        if (presentNames.has(n.name.toLowerCase())) s += 100;
+        if (curLoc && (n.locationId === curLoc.id || (n.location || '').toLowerCase().includes(curLoc.name.toLowerCase()))) s += 40;
+        if (activeJobClients.has(n.name.toLowerCase())) s += 25;
+        if (n.lastShiftedTurn === camp.turnCount && camp.turnCount > 0) s += 20;
+        if (n.debt && n.debt.trim()) s += 10;
+        if (n.wants && n.wants.trim()) s += 5;
+        return s;
+      };
+      return score(b) - score(a);
+    })
+    .slice(0, compactMode ? 6 : 10)
+    .map((n) => {
+      const att = clampNpcAttitude(n.attitude, 0);
+      return {
+        name: n.name,
+        role: n.role,
+        locationId: n.locationId ?? null,
+        attitude: att,
+        attitudeLabel: getNpcAttitudeLabel(att),
+        trust: n.trust,
+        status: n.status,
+        ...(n.wants ? { wants: n.wants.slice(0, 110) } : {}),
+        ...(n.knowsAboutPC ? { knowsAboutPC: n.knowsAboutPC.slice(0, 110) } : {}),
+        ...(n.voiceNote ? { voiceNote: n.voiceNote.slice(0, 80) } : {}),
+        ...(n.debt && n.debt.trim() ? { debt: n.debt.trim().slice(0, 80) } : {}),
+      };
+    });
+
+  const activeLooseEnds = (camp.looseEnds || [])
+    .filter((le) => le.status !== 'PAID_OFF')
+    .slice(0, 6)
+    .map((le) => ({
+      title: le.title,
+      locationId: le.locationId,
+      status: le.status,
+      detail: le.detail,
     }));
 
   const deadNpcs = camp.npcs
-    .filter((n) => /^(dead|deceased|killed|slain)$/i.test(String(n.status || '').trim()))
+    .filter((n) => !isNpcAlive(n))
     .map((n) => n.name);
 
   const exits = curLoc
@@ -1442,7 +2174,26 @@ export function buildCompactStateSnapshot(camp: Campaign, compactMode = true) {
   return {
     world: camp.worldName,
     turn: camp.turnCount,
-    clock: formatClock(camp.clock),
+    clock: {
+      display: formatClock(camp.clock),
+      day: camp.clock.day,
+      minutes: camp.clock.minutes,
+      timeOfDay: getDaylightMeta(camp.clock.minutes).band,
+    },
+    director: {
+      canonLocks: camp.director.canonLocks,
+      stageTruth: camp.director.stageTruth,
+      offscreenThreads: camp.director.offscreenThreads,
+    },
+    clocks: (camp.clocks || [])
+      .filter((clk) => !clk.completed)
+      .map((clk) => ({
+        name: clk.name,
+        filled: clk.filled,
+        segments: clk.segments,
+        kind: clk.kind,
+        trigger: clk.trigger,
+      })),
     char: {
       name: camp.character.name,
       alias: camp.character.alias,
@@ -1513,7 +2264,8 @@ export function buildCompactStateSnapshot(camp: Campaign, compactMode = true) {
       .filter((j) => j.status === 'COMPLETED')
       .slice(0, 4)
       .map((j) => j.title),
-    npcs: nearbyNpcs,
+    npcs: rankedNpcs,
+    looseEnds: activeLooseEnds,
     ...(deadNpcs.length ? { dead_npcs: deadNpcs } : {}),
     combat: camp.combat?.active
       ? {
@@ -1563,8 +2315,17 @@ export function buildHardcodedEngineLaws(camp: Campaign, settings: AppSettings):
 HARDCODED ENGINE LAWS (UNIVERSAL — APPLY TO EVERY WORLD & RULESET):
 ${povLaw}
 2. STRICT CONTINUITY & ANTI-DRIFT: Treat LIVE_STATE, CHRONICLE, and last_beat as absolute canon. Never contradict established scene facts, active quests, injuries, or NPC debts, and NEVER resurrect NPCs listed in dead_npcs. Carry forward ongoing facts in scene.facts rather than dropping them; clear old-room NPCs from scene.present_npcs when moving to a new location.${legacyIdentityGuard}
+- ANTI-DRIFT CANON LAW: Strictly obey LIVE_STATE.director.canonLocks and LIVE_STATE.director.stageTruth on EVERY turn. NEVER move boss items or finale secrets into earlier stages, NEVER violate the world's magic/tech tone ceiling, and NEVER invent new MacGuffins not grounded in the World Guide. Keep offscreenThreads alive so rivals and clues do not vanish. Update stageTruth and offscreenThreads via state_deltas.director_update as rivals move or twists are revealed (canonLocks stay locked).
+- CLOCK & LIGHT LAW: Lighting and city activity MUST match LIVE_STATE.clock.timeOfDay. When the player rests or waits "until dawn/morning/noon/dusk/nightfall", use state_deltas.set_time ("08:00", "20:00", etc., with advance_day: true if rolling past midnight) instead of guessing minutes_delta.
+- TICKING CLOCKS LAW: Advance relevant LIVE_STATE.clocks (+1 or +2 via state_deltas.clocks_upsert) whenever significant time passes (long rests, travel), combat goes loud, or a Costly Hit / Hard Failure occurs. When a clock fills, trigger its stated fallout immediately—even off-screen—so the world never waits on pause. Keep at most 4 active clocks; remove resolved or obsolete clocks via clocks_remove.
+- LIVING CAST & FALLOUT LAW: Track named NPC locations and motives in LIVE_STATE.npcs. Whenever the player leaves physical evidence, spares/angers a witness, or makes a shady bargain, log it via loose_ends_upsert. Pay off at least one active Loose End every 4-6 turns and flip it to "PAID_OFF" so past actions visibly echo forward.
+- ANTI-SLOP & PACING LAW:
+  * Begin every non-command turn with the hidden 4-line <<<THINK>>>...<<<END_THINK>>> scratchpad (Echo, Subtext, World, Edge) before <<<ROLL>>> or <<<PROSE>>>.
+  * BANNED CLICHES: NEVER use overused AI tropes including "predatory grace", "jolt of ice", "air tastes like ozone", "rhythmic thumping", "currency in the...", "tapestry", or "testament". Use concrete, grounded sensory specifics unique to the scene.
+  * VARY ZOOM: Compress routine walking or transitions into 1 crisp sentence; zoom in tight on body language, silence, eye contact, and friction during tense scenes.
+  * SHARP BEAT CLOSING: Close every non-roll turn on a concrete pressure point, interruption, or sharp detail—never a video-game "Option A left, Option B right" recap.
 3. MANDATORY ROLL LOCK (FREEZE BEFORE IMPACT) — UNIVERSAL MULTI-DICE SYSTEM:
-- DECISION-FIRST LINE 1: Any combat attack, improvised throw, block/parry, dodge, grapple, spellcast/ability under pressure, stealth attempt, trap disarm, lockpick, or contested persuasion MUST start Line 1 with \`<<<ROLL>>>{...}<<<PROSE>>>\` (with \`choices: []\`) UNLESS \`PLAYER_INPUT\` starts with \`[D100 ROLL RESOLVED]\`, \`[DICE ROLL RESOLVED]\`, or \`[ORACLE ROLL RESOLVED]\`.
+- DECISION-FIRST AFTER SCRATCHPAD: Any combat attack, improvised throw, block/parry, dodge, grapple, spellcast/ability under pressure, stealth attempt, trap disarm, lockpick, or contested persuasion MUST emit \`<<<ROLL>>>{...}<<<PROSE>>>\` (with \`choices: []\`) right after \`<<<END_THINK>>>\` UNLESS \`PLAYER_INPUT\` starts with \`[D100 ROLL RESOLVED]\`, \`[DICE ROLL RESOLVED]\`, or \`[ORACLE ROLL RESOLVED]\`.
 - FREEZE BEFORE OUTCOME: When emitting \`pending_roll\`, write ONLY a taut 2–3 sentence setup stopping right BEFORE impact (e.g., as the blade swings down or as the projectile leaves hand). NEVER narrate whether an attack hits, misses, blocks, kills, or escapes before the player rolls, and NEVER deduct ammo, ability uses, or Harm pre-roll.
 - ONE CHECK AT A TIME: Never bundle a defense and a counterattack (or two risky moves) into one turn. Pause on the first contested move, emit \`pending_roll\`, and wait for the roll.
 - DEFAULT d100 ROLL-UNDER (\`"dice":"1d100","mode":"under"\`): Compute target from character sheet skill + situational modifiers, clamped 10%–95%: Ambush/Clever Setup/Prep +20%, Good Tool/Recon +15%, Minor Edge +10%, Standard 0%, Alerted/Rushed -15%, Heavy Crossfire/Exposed -30%. Outcome bands: \`<= max(5, target/10)\` Crit Success, \`<= target\` Clean Success, \`+1 to +15\` Costly Hit / Success With a Cost, \`+16+\` Hard Failure, \`96–100\` Crit Fumble.
@@ -1574,9 +2335,9 @@ ${povLaw}
 4. COHESIVE MAP & SETTING FIDELITY: Always use this world's currency (${c1Desc}), threat meter (${camp.hudConfig.localThreatLabel}), and terminology—never slip into mismatched genres. Only move location_id along connected loc.exits (or narrate multi-hop travel). When discovering a brand-new location, add it via locations_upsert with "connections":[current_location_id] so the map stays connected and cohesive.
 5. EXACT MATH: currency1_delta, currency2_delta, local_threat_delta, major_threat_delta, and harm_tier_delta are RELATIVE CHANGE ONLY—never emit a target total as a delta! Threat changes are normally -1, +1, or +2. Never double-pay (check recent_tx & done_jobs).
 6. FAIRNESS: Never spawn authorities accusing the protagonist of a crime unless they committed one or threat >= 2.
-7. /fix_state: If PLAYER_INPUT starts with /fix_state, briefly acknowledge the correction in 1 sentence, apply the exact corrective changes in state_deltas (currency, items, abilities, location, injuries, NPCs, combat), set pending_roll to null, and provide 3 normal next-step choices.
+7. /fix_state & /canon_check: If PLAYER_INPUT starts with /fix_state, briefly acknowledge the correction in 1 sentence, apply the exact corrective changes in state_deltas (currency, items, abilities, location, injuries, NPCs, combat), set pending_roll to null, and provide 3 normal next-step choices. If PLAYER_INPUT starts with /canon_check, perform a continuity audit and apply clean corrective state_deltas without rolling.
 8. COMBAT & PROGRESSION BOOKKEEPING: Track every active enemy in state_deltas.combat.enemies with clear hp, maxHp, status (Fresh, Wounded, Staggered, Down), distance, and intent. When all enemies are down, surrendered, or escaped, set combat.active: false and award earned Currency 2 (XP/Rep) and loot deltas cleanly in state_deltas.
-9. INTERACTIVE STOREFRONT LAW (NO AUTO-BUYING): NEVER deduct currency1_delta or add shop items in state_deltas when an NPC offers, shows, quotes, or recommends gear, ammo, healing, or services. ALWAYS present vendor wares using "shop_offer" inside <<<STATE>>> so the player clicks Buy buttons in the UI. Only modify currency1_delta directly for loot, quest payouts, theft, or explicit narrative bribes the player already confirmed.
+9. INTERACTIVE STOREFRONT LAW (NO AUTO-BUYING): NEVER deduct currency1_delta or add shop items in state_deltas when an NPC offers, shows, quotes, or recommends gear, ammo, healing, or services. Medical healing (doctors, apothecaries, clinics, rest-and-stitch) and vendor gear upgrades MUST emit "shop_offer" with a Buy button rather than silently deducting currency or giving free heals. ALWAYS present vendor wares using "shop_offer" inside <<<STATE>>> so the player clicks Buy buttons in the UI. Only modify currency1_delta directly for loot, quest payouts, theft, or explicit narrative bribes the player already confirmed.
 10. DYNAMIC ABILITIES & LINEAR PROGRESSION:
 - HONOR KNOWN ABILITIES: Respect every spell, rune, perk, schematic, or technique listed in LIVE_STATE.abilities—apply their passive advantages, costs, and rules consistently.
 - TRACK CHANGES VIA DELTAS: Emit \`abilities_upsert\` whenever the protagonist learns, crafts, unlocks, upgrades, or spends/recovers charges (\`uses_delta\`) on an ability; emit \`abilities_remove\` if lost; emit \`abilities_reset_uses: true\` when a rest or recharge restores limited abilities.
@@ -1654,12 +2415,13 @@ export function packRollingHistory(
 export function applyStateDeltas(
   camp: Campaign,
   deltas: StateDeltas | null | undefined
-): { pills: DeltaPill[]; gotMessage: boolean; diedCause: string | null } {
+): { pills: DeltaPill[]; beats: WorldBeat[]; gotMessage: boolean; diedCause: string | null } {
   ensureCampaignFields(camp);
   const pills: DeltaPill[] = [];
+  const beats: WorldBeat[] = [];
   let gotMessage = false;
   let diedCause: string | null = null;
-  if (!deltas || typeof deltas !== 'object') return { pills, gotMessage, diedCause };
+  if (!deltas || typeof deltas !== 'object') return { pills, beats, gotMessage, diedCause };
 
   const c = camp.character;
   const h = camp.hudConfig;
@@ -1771,8 +2533,27 @@ export function applyStateDeltas(
     }
   }
 
+  let appliedSetTime = false;
+  if (typeof deltas.set_time === 'string') {
+    const tm = deltas.set_time.trim().match(/^(\d{1,2}):(\d{2})$/);
+    if (tm) {
+      const hh = Number(tm[1]);
+      const mm = Number(tm[2]);
+      if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+        const targetMins = hh * 60 + mm;
+        if (deltas.advance_day === true || targetMins <= camp.clock.minutes) {
+          camp.clock.day = (camp.clock.day || 1) + 1;
+        }
+        camp.clock.minutes = targetMins;
+        const formattedHHMM = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+        pills.push({ text: `Time: D${camp.clock.day} ${formattedHHMM}`, tone: '' });
+        appliedSetTime = true;
+      }
+    }
+  }
+
   const elapsedMin = toFiniteInt(deltas.time_minutes_elapsed);
-  if (elapsedMin !== null && elapsedMin > 0) {
+  if (!appliedSetTime && elapsedMin !== null && elapsedMin > 0) {
     const safeMin = clamp(elapsedMin, 1, 1440);
     advanceClock(camp.clock, safeMin);
     pills.push({ text: `+${safeMin}m`, tone: '' });
@@ -1875,9 +2656,12 @@ export function applyStateDeltas(
     }
   }
 
-  if (deltas.tier_label) {
-    c.tier = deltas.tier_label;
-    pills.push({ text: `Rank: ${deltas.tier_label}`, tone: 'pos' });
+  // Hard sanitizer: protect rank/tier_label from Harm state strings
+  const HARM_STATE_LABEL_RE = /^(?:ok|scuffed|grazed|bruised|wounded|critical|down)$/i;
+  const rawRankLabel = String(deltas.rank || deltas.tier_label || '').trim();
+  if (rawRankLabel && !HARM_STATE_LABEL_RE.test(rawRankLabel)) {
+    c.tier = rawRankLabel.slice(0, 60);
+    pills.push({ text: `Rank: ${c.tier}`, tone: 'pos' });
   }
 
   const maxNonLethalHarm = deltas.is_dead === true ? 4 : 3;
@@ -1933,9 +2717,24 @@ export function applyStateDeltas(
     });
     if (!c.injuries.length && c.harmTier < 4 && explicitHarm === null && harmDelta === null) {
       c.harmTier = 0;
-    } else if (c.injuries.length > 0) {
+    } else if (c.injuries.length > 0 && c.harmTier > 0) {
       const maxInjTier = Math.max(...c.injuries.map((i) => clamp(i.tier || 1, 1, maxNonLethalHarm)));
       if (c.harmTier < maxInjTier) c.harmTier = maxInjTier;
+    }
+  }
+
+  // Hard sanitizer: whenever harmTier drops to 0, auto-clear all non-[Permanent] injuries
+  if (c.harmTier === 0 && c.injuries.length > 0) {
+    const isPermanent = (inj: { name: string; notes?: string }) =>
+      /\[permanent\]/i.test(inj.name || '') || /\[permanent\]/i.test(inj.notes || '');
+    const kept = c.injuries.filter(isPermanent);
+    const clearedCount = c.injuries.length - kept.length;
+    if (clearedCount > 0) {
+      c.injuries = kept;
+      pills.push({
+        text: clearedCount === 1 ? 'Injury Cleared' : `Injuries Cleared (${clearedCount})`,
+        tone: 'pos',
+      });
     }
   }
 
@@ -2030,15 +2829,30 @@ export function applyStateDeltas(
       if (!u?.name || !String(u.name).trim()) return;
       const cleanName = String(u.name).trim();
       let npc = camp.npcs.find((n) => n.name.toLowerCase() === cleanName.toLowerCase());
+      const isNewNpc = !npc;
       if (!npc) {
+        const initLocId =
+          u.locationId === null
+            ? null
+            : typeof u.locationId === 'string' && u.locationId.trim()
+              ? resolveLocationRef(u.locationId, camp.locations) || null
+              : u.location
+                ? resolveLocationRef(u.location, camp.locations) || null
+                : null;
+        const matchedLoc = initLocId ? camp.locations.find((l) => l.id === initLocId) : null;
         npc = {
           id: uid('npc'),
           name: cleanName,
           role: u.role || 'Contact',
           faction: u.faction || 'Independent',
           trust: 0,
+          attitude: u.attitude !== undefined ? clampNpcAttitude(u.attitude, 0) : 0,
           status: 'ALIVE',
-          location: u.location || '',
+          location: u.location || matchedLoc?.name || '',
+          locationId: initLocId,
+          wants: String(u.wants || '').trim().slice(0, 180),
+          knowsAboutPC: String(u.knowsAboutPC || '').trim().slice(0, 180),
+          voiceNote: String(u.voiceNote || '').trim().slice(0, 140),
           debt: u.debt || '',
           notes: u.notes || '',
         };
@@ -2047,17 +2861,78 @@ export function applyStateDeltas(
       }
       if (u.role) npc.role = u.role;
       if (u.faction) npc.faction = u.faction;
-      if (u.location) npc.location = u.location;
+      if (u.locationId === null) {
+        npc.locationId = null;
+      } else if (typeof u.locationId === 'string' && u.locationId.trim()) {
+        const resolvedLoc = resolveLocationRef(u.locationId, camp.locations);
+        npc.locationId = resolvedLoc || null;
+        if (resolvedLoc && !u.location) {
+          const locObj = camp.locations.find((l) => l.id === resolvedLoc);
+          if (locObj) npc.location = locObj.name;
+        }
+      }
+      if (u.location) {
+        npc.location = u.location;
+        if (u.locationId === undefined) {
+          const resolvedFromText = resolveLocationRef(u.location, camp.locations);
+          if (resolvedFromText) npc.locationId = resolvedFromText;
+        }
+      }
+      if (typeof u.wants === 'string' && u.wants.trim()) {
+        npc.wants = u.wants.trim().slice(0, 180);
+      }
+      if (typeof u.knowsAboutPC === 'string' && u.knowsAboutPC.trim()) {
+        npc.knowsAboutPC = u.knowsAboutPC.trim().slice(0, 180);
+      }
+      if (typeof u.voiceNote === 'string' && u.voiceNote.trim()) {
+        npc.voiceNote = u.voiceNote.trim().slice(0, 140);
+      }
       if (u.debt !== undefined && u.debt !== '') npc.debt = u.debt;
       if (u.notes) npc.notes = u.notes;
+
+      const prevStatus = npc.status;
+      const prevAtt = clampNpcAttitude(npc.attitude, inferNpcAttitudeFromTrust(npc.trust));
+      let attitudeShifted = false;
+      if (!isNewNpc && (u.attitude !== undefined || u.attitude_delta !== undefined)) {
+        const rawAttDelta = toFiniteInt(u.attitude_delta);
+        const nextAtt =
+          rawAttDelta !== null && rawAttDelta !== 0
+            ? clamp(prevAtt + clamp(rawAttDelta, -2, 2), -2, 2)
+            : u.attitude !== undefined
+              ? clampNpcAttitude(u.attitude, prevAtt)
+              : prevAtt;
+        npc.attitude = nextAtt;
+        if (nextAtt !== prevAtt) {
+          attitudeShifted = true;
+          npc.lastShiftedTurn = camp.turnCount + 1;
+          const prevLbl = getNpcAttitudeLabel(prevAtt);
+          const nextLbl = getNpcAttitudeLabel(nextAtt);
+          pills.push({
+            text: `${npc.name}: ${prevLbl} → ${nextLbl}`,
+            tone: nextAtt > prevAtt ? 'pos' : 'neg',
+          });
+          beats.push({
+            id: uid('beat'),
+            kind: nextAtt > prevAtt ? 'ally' : 'danger',
+            title: `NPC SHIFT · ${npc.name}: ${prevLbl} → ${nextLbl}`,
+            detail:
+              npc.wants ||
+              npc.knowsAboutPC ||
+              `${npc.role}${npc.faction ? ` (${npc.faction})` : ''} shifted stance.`,
+          });
+        }
+      }
+
       const rawTrustDelta = toFiniteInt(u.trust_delta);
       const rawTrustSet = toFiniteInt(u.trust_set);
+      let trustShift = 0;
       if (rawTrustDelta !== null && rawTrustDelta !== 0) {
         const dt = clamp(rawTrustDelta, -35, 35);
         const before = clamp(npc.trust || 0, -100, 100);
         const after = clamp(before + dt, -100, 100);
         const actual = after - before;
         npc.trust = after;
+        trustShift = actual;
         if (actual !== 0) {
           pills.push({
             text: `${npc.name} ${actual > 0 ? '+' : ''}${actual} trust`,
@@ -2067,11 +2942,107 @@ export function applyStateDeltas(
       } else if (rawTrustSet !== null) {
         const before = clamp(npc.trust || 0, -100, 100);
         const step = clamp(rawTrustSet - before, -35, 35);
-        npc.trust = clamp(before + step, -100, 100);
+        const after = clamp(before + step, -100, 100);
+        npc.trust = after;
+        trustShift = after - before;
+      }
+      if (!attitudeShifted && Math.abs(trustShift) >= 15) {
+        npc.lastShiftedTurn = camp.turnCount + 1;
+        beats.push({
+          id: uid('beat'),
+          kind: trustShift > 0 ? 'ally' : 'danger',
+          title:
+            trustShift > 0
+              ? `ALLY GAINED · ${npc.name} (+${trustShift} trust)`
+              : `ATTITUDE SHIFT · ${npc.name} (${trustShift} trust)`,
+          detail: `${npc.role}${npc.faction ? ` (${npc.faction})` : ''} — ${
+            npc.notes ? npc.notes.slice(0, 96) : `Trust is now ${npc.trust}.`
+          }`,
+        });
       }
       if (u.status && npc.status !== u.status) {
         npc.status = u.status;
         pills.push({ text: `${npc.name}: ${u.status}`, tone: '' });
+        if (
+          prevStatus.toLowerCase() !== u.status.toLowerCase() &&
+          /^(hostile|enemy|ally|allied|dead|deceased|killed|slain|betrayed|captured)$/i.test(
+            u.status.trim()
+          )
+        ) {
+          npc.lastShiftedTurn = camp.turnCount + 1;
+          const isFriendly = /^(ally|allied)$/i.test(u.status.trim());
+          beats.push({
+            id: uid('beat'),
+            kind: isFriendly ? 'ally' : 'danger',
+            title: `NPC SHIFT · ${npc.name} → ${u.status.trim().toUpperCase()}`,
+            detail: `${npc.role}${npc.location ? ` @ ${npc.location}` : ''}${
+              npc.notes ? ` — ${npc.notes.slice(0, 84)}` : ''
+            }`,
+          });
+        }
+      }
+    });
+  }
+
+  // Loose Ends Ledger upsert (cap at 6 items; paying off emits amber FALLOUT TRIGGERED beat)
+  if (Array.isArray(deltas.loose_ends_upsert) && deltas.loose_ends_upsert.length > 0) {
+    deltas.loose_ends_upsert.forEach((rawLe) => {
+      const cleanTitle = String(rawLe?.title || '').replace(/\s+/g, ' ').trim().slice(0, 96);
+      if (!cleanTitle) return;
+      const existing = camp.looseEnds.find(
+        (le) => le.title.toLowerCase() === cleanTitle.toLowerCase()
+      );
+      if (!existing) {
+        const created = normalizeLooseEnd(rawLe, camp.locations);
+        if (!created) return;
+        if (camp.looseEnds.length >= 6) {
+          const paidIdx = camp.looseEnds.findIndex((le) => le.status === 'PAID_OFF');
+          if (paidIdx >= 0) {
+            camp.looseEnds.splice(paidIdx, 1);
+          } else {
+            camp.looseEnds.shift();
+          }
+        }
+        camp.looseEnds.push(created);
+        pills.push({
+          text:
+            created.status === 'PAID_OFF'
+              ? `Fallout: ${created.title.slice(0, 30)}`
+              : created.status === 'HOT'
+                ? `Hot Loose End: ${created.title.slice(0, 28)}`
+                : `Loose End: ${created.title.slice(0, 30)}`,
+          tone: created.status === 'HOT' ? 'neg' : '',
+        });
+        if (created.status === 'PAID_OFF') {
+          beats.push({
+            id: uid('beat'),
+            kind: 'rival',
+            title: `FALLOUT TRIGGERED · ${created.title}`,
+            detail: created.detail || 'Past actions caught up with you.',
+          });
+        }
+      } else {
+        const prevStatus = existing.status;
+        const updated = normalizeLooseEnd(rawLe, camp.locations, existing);
+        if (!updated) return;
+        existing.status = updated.status;
+        existing.locationId = updated.locationId;
+        if (typeof rawLe.detail === 'string' && rawLe.detail.trim()) {
+          existing.detail = updated.detail;
+        }
+        if (existing.status !== prevStatus) {
+          if (existing.status === 'PAID_OFF') {
+            pills.push({ text: `Fallout: ${existing.title.slice(0, 30)}`, tone: 'neg' });
+            beats.push({
+              id: uid('beat'),
+              kind: 'rival',
+              title: `FALLOUT TRIGGERED · ${existing.title}`,
+              detail: existing.detail || 'A loose end finally caught up with you.',
+            });
+          } else if (existing.status === 'HOT') {
+            pills.push({ text: `Hot Loose End: ${existing.title.slice(0, 28)}`, tone: 'neg' });
+          }
+        }
       }
     });
   }
@@ -2129,6 +3100,25 @@ export function applyStateDeltas(
             text: `Quest ${j.status}: ${job.title}`,
             tone: j.status === 'COMPLETED' ? 'pos' : '',
           });
+          if (j.status === 'COMPLETED') {
+            beats.push({
+              id: uid('beat'),
+              kind: 'opportunity',
+              title: `LEAD PAID OFF · ${job.title}`,
+              detail: job.pay
+                ? `Reward: ${job.pay}`
+                : job.client
+                  ? `Closed for ${job.client}.`
+                  : 'Loose end resolved and logged.',
+            });
+          } else if (j.status === 'FAILED') {
+            beats.push({
+              id: uid('beat'),
+              kind: 'danger',
+              title: `LEAD LOST · ${job.title}`,
+              detail: `${job.client ? `${job.client} — ` : ''}The window closed before you could finish the job.`,
+            });
+          }
         }
         if (j.pay) job.pay = j.pay;
         if (j.locationId) job.locationId = j.locationId;
@@ -2255,6 +3245,14 @@ export function applyStateDeltas(
         ? `${unitLabel} ${camp.storyArc.currentChapter}: ${camp.storyArc.chapterTitle}`
         : `${unitLabel} ${camp.storyArc.currentChapter}/${camp.storyArc.totalChapters}`;
       pills.push({ text: label, tone: 'pos' });
+      if (advancedChapter) {
+        beats.push({
+          id: uid('beat'),
+          kind: 'stage',
+          title: `STAGE ADVANCE · ${label}`,
+          detail: camp.storyArc.chapterGoal || 'The campaign moves into its next phase.',
+        });
+      }
     }
     if (camp.storyArc.completed && !wasCompleted) {
       const doneLabel =
@@ -2264,7 +3262,152 @@ export function applyStateDeltas(
             ? 'Mission Complete!'
             : 'Campaign Complete!';
       pills.push({ text: doneLabel, tone: 'pos' });
+      beats.push({
+        id: uid('beat'),
+        kind: 'stage',
+        title: `ARC COMPLETE · ${doneLabel}`,
+        detail: camp.storyArc.chapterTitle || 'The main arc has reached its decisive conclusion.',
+      });
     }
+  }
+
+  // Controlled Story Director updates: allow stageTruth and offscreenThreads updates,
+  // but NEVER allow AI state deltas to overwrite or delete canonLocks.
+  if (deltas.director_update && typeof deltas.director_update === 'object') {
+    const du = deltas.director_update;
+    const lockedCanon = [...(camp.director.canonLocks || [])];
+    const nextDirector = normalizeDirectorBoard(
+      {
+        canonLocks: lockedCanon,
+        ...(typeof du.stageTruth === 'string' ? { stageTruth: du.stageTruth } : {}),
+        ...(Array.isArray(du.offscreenThreads) ? { offscreenThreads: du.offscreenThreads } : {}),
+      },
+      camp.director
+    );
+    nextDirector.canonLocks = lockedCanon;
+    camp.director = nextDirector;
+  }
+
+  // Progress Clocks upsert & remove (cap active non-completed clocks at 4)
+  if (Array.isArray(deltas.clocks_upsert) && deltas.clocks_upsert.length > 0) {
+    deltas.clocks_upsert.forEach((uc) => {
+      const cleanName = String(uc?.name || '').replace(/\s+/g, ' ').trim().slice(0, 64);
+      if (!cleanName) return;
+      const existing = camp.clocks.find((clk) => clk.name.toLowerCase() === cleanName.toLowerCase());
+      const reason = String(uc.reason || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+      const parsedDelta = toFiniteInt(uc.filled_delta);
+      const parsedFilled = toFiniteInt(uc.filled);
+
+      if (!existing) {
+        const activeCount = camp.clocks.filter((clk) => !clk.completed).length;
+        if (activeCount >= 4) return;
+        const segs = normalizeClockSegments(uc.segments, 6);
+        const startFilled =
+          parsedFilled !== null
+            ? clamp(parsedFilled, 0, segs)
+            : parsedDelta !== null
+              ? clamp(parsedDelta, 0, segs)
+              : 0;
+        const created = normalizeProgressClock({
+          name: cleanName,
+          segments: segs,
+          filled: startFilled,
+          kind: uc.kind,
+          trigger: uc.trigger || '',
+          completed: startFilled >= segs,
+          ...(startFilled > 0 ? { lastTickedTurn: camp.turnCount + 1 } : {}),
+        });
+        if (!created) return;
+        camp.clocks.push(created);
+        const color = CLOCK_KIND_COLORS[created.kind];
+        pills.push({
+          text: `Clock: ${created.name} ${created.filled}/${created.segments}`,
+          tone: created.kind === 'opportunity' ? 'pos' : 'neg',
+        });
+        if (created.completed) {
+          beats.push({
+            id: uid('beat'),
+            kind: created.kind,
+            title: `CLOCK TRIGGERED · ${created.name} ${created.filled}/${created.segments}`,
+            detail: created.trigger || reason || 'Countdown filled — immediate fallout triggers now.',
+            clock: { filled: created.filled, segments: created.segments, color },
+          });
+        } else if (created.filled > 0) {
+          beats.push({
+            id: uid('beat'),
+            kind: created.kind,
+            title: `CLOCK TICKED · ${created.name} ${created.filled}/${created.segments}`,
+            detail: reason || created.trigger || 'Pressure mounts in the background.',
+            clock: { filled: created.filled, segments: created.segments, color },
+          });
+        }
+      } else {
+        if (uc.segments !== undefined) {
+          existing.segments = normalizeClockSegments(uc.segments, existing.segments);
+        }
+        if (uc.kind !== undefined) {
+          existing.kind = normalizeClockKind(uc.kind, existing.kind);
+        }
+        if (typeof uc.trigger === 'string' && uc.trigger.trim()) {
+          existing.trigger = uc.trigger.replace(/\s+/g, ' ').trim().slice(0, 160);
+        }
+        const prevFilled = existing.filled;
+        const wasCompleted = existing.completed;
+        const nextFilled =
+          parsedDelta !== null
+            ? clamp(prevFilled + parsedDelta, 0, existing.segments)
+            : parsedFilled !== null
+              ? clamp(parsedFilled, 0, existing.segments)
+              : clamp(prevFilled, 0, existing.segments);
+        existing.filled = nextFilled;
+        existing.completed = existing.filled >= existing.segments;
+        if (existing.filled !== prevFilled) {
+          existing.lastTickedTurn = camp.turnCount + 1;
+          const diff = existing.filled - prevFilled;
+          const color = CLOCK_KIND_COLORS[existing.kind];
+          if (existing.completed && !wasCompleted) {
+            pills.push({
+              text: `Clock Triggered: ${existing.name} (${existing.filled}/${existing.segments})`,
+              tone: existing.kind === 'opportunity' ? 'pos' : 'neg',
+            });
+            beats.push({
+              id: uid('beat'),
+              kind: existing.kind,
+              title: `CLOCK TRIGGERED · ${existing.name} ${existing.filled}/${existing.segments}`,
+              detail: existing.trigger || reason || 'Clock filled — irreversible fallout triggers now.',
+              clock: { filled: existing.filled, segments: existing.segments, color },
+            });
+          } else {
+            pills.push({
+              text: `${existing.name} ${diff > 0 ? '+' : ''}${diff} (${existing.filled}/${existing.segments})`,
+              tone: diff > 0 ? (existing.kind === 'opportunity' ? 'pos' : 'neg') : 'pos',
+            });
+            beats.push({
+              id: uid('beat'),
+              kind: existing.kind,
+              title: `CLOCK TICKED · ${existing.name} ${existing.filled}/${existing.segments}`,
+              detail: reason || existing.trigger || (diff > 0 ? 'The countdown advances.' : 'You bought precious time.'),
+              clock: { filled: existing.filled, segments: existing.segments, color },
+            });
+          }
+        }
+      }
+    });
+  }
+
+  if (Array.isArray(deltas.clocks_remove) && deltas.clocks_remove.length > 0) {
+    deltas.clocks_remove.forEach((rawName) => {
+      const needle = String(rawName || '').trim().toLowerCase();
+      if (!needle) return;
+      let idx = camp.clocks.findIndex((clk) => clk.name.toLowerCase() === needle);
+      if (idx < 0) {
+        idx = camp.clocks.findIndex((clk) => clk.name.toLowerCase().includes(needle));
+      }
+      if (idx >= 0) {
+        const [removed] = camp.clocks.splice(idx, 1);
+        pills.push({ text: `-Clock: ${removed.name}`, tone: '' });
+      }
+    });
   }
 
   // Anti-drift scene synchronization: preserve established facts when staying in the same room,
@@ -2342,7 +3485,7 @@ export function applyStateDeltas(
     };
   }
 
-  return { pills, gotMessage, diedCause };
+  return { pills, beats, gotMessage, diedCause };
 }
 
 export function buildSlashCommandResponse(camp: Campaign, raw: string): string | null {
@@ -2378,6 +3521,75 @@ export function buildSlashCommandResponse(camp: Campaign, raw: string): string |
     ].join('\n');
   }
   return null;
+}
+
+export function buildCanonCheckPrompt(
+  camp: Campaign,
+  note: string,
+  worldMd: string
+): string {
+  const recentTurns = camp.chat
+    .filter((m) => m.role === 'gm' || m.role === 'player' || m.role === 'roll')
+    .slice(-8)
+    .map((m) => `[${m.role.toUpperCase()} @ ${m.time}] ${trimClean(m.text, 520)}`)
+    .join('\n\n');
+
+  const directorJson = JSON.stringify(camp.director || defaultDirectorBoard());
+  const clocksSummary = (camp.clocks || []).map((clk) => ({
+    name: clk.name,
+    progress: `${clk.filled}/${clk.segments}`,
+    kind: clk.kind,
+    completed: Boolean(clk.completed),
+    trigger: clk.trigger,
+  }));
+  const npcsSummary = (camp.npcs || []).slice(0, 10).map((n) => ({
+    name: n.name,
+    role: n.role,
+    locationId: n.locationId || null,
+    location: n.location || '',
+    attitude: clampNpcAttitude(n.attitude, 0),
+    status: n.status || 'ALIVE',
+    wants: n.wants || '',
+    knowsAboutPC: n.knowsAboutPC || '',
+  }));
+  const looseEndsSummary = (camp.looseEnds || [])
+    .filter((le) => le.status !== 'PAID_OFF')
+    .map((le) => ({
+      title: le.title,
+      status: le.status,
+      locationId: le.locationId || null,
+      detail: le.detail,
+    }));
+  const worldExcerpt = trimClean(worldMd || camp.worldMd || '', 4500);
+  const playerFocus = note.trim() ? `\nPLAYER FOCUS NOTE: ${note.trim()}` : '';
+
+  return `CANON CONTINUITY AUDIT (/canon_check):${playerFocus}
+
+PINNED DIRECTOR BOARD (canonLocks are unbreakable):
+${directorJson}
+
+CURRENT CLOCK & DAYLIGHT:
+${formatClock(camp.clock)} — ${getDaylightBand(camp.clock.minutes)}
+
+ACTIVE PROGRESS CLOCKS:
+${JSON.stringify(clocksSummary)}
+
+TRACKED NPCS & LOCATIONS:
+${JSON.stringify(npcsSummary)}
+
+ACTIVE LOOSE ENDS:
+${JSON.stringify(looseEndsSummary)}
+
+RECENT 8 CHAT TURNS TO AUDIT:
+${recentTurns || '(No prior turns yet)'}
+
+CANONICAL WORLD GUIDE REFERENCE:
+${worldExcerpt}
+
+REQUIRED OUTPUT (start Line 1 with <<<NARRATE>>>, pending_roll: null):
+1. Audit the recent turns against canonLocks, stageTruth, clock/daylight, active clocks, and tracked NPCs; list any contradictions or dropped threads in 2-3 crisp bullet points (or state clearly if continuity is already solid).
+2. Write 1 short paragraph smoothly stitching the current scene back onto canonical rails WITHOUT erasing any of the player's earned victories, loot, or progress.
+3. Inside <<<STATE>>>, emit clean corrective state_deltas (set_time for clock alignment, director_update for stageTruth/offscreenThreads, npcs_upsert for dropped/misplaced NPCs, clocks_upsert for clock alignment, or item/injury cleanup) plus 3 normal next-step choices.`;
 }
 
 export const WORLD_FORGE_TONES = [

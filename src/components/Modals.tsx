@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  BookmarkPlus,
   CheckCircle2,
   Download,
   ExternalLink,
@@ -70,6 +71,7 @@ interface RosterModalProps {
   onExportSlot: (slotId: number) => void;
   onWipeSlot: (slotId: number) => void;
   onImportBackup: (file: File) => void;
+  onSaveCheckpoint?: () => void;
   onOpenWorldFiles: () => void;
 }
 
@@ -84,6 +86,7 @@ export const RosterModal: React.FC<RosterModalProps> = ({
   onExportSlot,
   onWipeSlot,
   onImportBackup,
+  onSaveCheckpoint,
   onOpenWorldFiles,
 }) => {
   const [confirmWipeId, setConfirmWipeId] = useState<number | null>(null);
@@ -184,13 +187,26 @@ export const RosterModal: React.FC<RosterModalProps> = ({
                       Load Slot
                     </button>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={onClose}
-                      className="min-h-[38px] px-3.5 rounded-xl bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] cursor-pointer"
-                    >
-                      Resume
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={onClose}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold text-[var(--text)] cursor-pointer"
+                      >
+                        Resume
+                      </button>
+                      {onSaveCheckpoint && (
+                        <button
+                          type="button"
+                          data-testid="roster-save-checkpoint"
+                          onClick={onSaveCheckpoint}
+                          className="min-h-[38px] px-3 rounded-xl bg-[var(--accent)]/14 border border-[var(--accent)]/55 text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/22 inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <BookmarkPlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>+ Save Checkpoint</span>
+                        </button>
+                      )}
+                    </>
                   )}
                   {dead && (
                     <button

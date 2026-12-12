@@ -82,6 +82,39 @@ export interface StoryArcState {
   completed?: boolean;
 }
 
+export interface DirectorBoard {
+  canonLocks: string[];
+  stageTruth: string;
+  offscreenThreads: string[];
+}
+
+export type ProgressClockKind = 'danger' | 'rival' | 'opportunity';
+
+export interface ProgressClock {
+  id: string;
+  name: string;
+  segments: 4 | 6 | 8;
+  filled: number;
+  kind: ProgressClockKind;
+  trigger: string;
+  completed: boolean;
+  lastTickedTurn?: number;
+}
+
+export type WorldBeatKind = 'danger' | 'rival' | 'ally' | 'stage' | 'opportunity';
+
+export interface WorldBeat {
+  id: string;
+  kind: WorldBeatKind;
+  title: string;
+  detail: string;
+  clock?: {
+    filled: number;
+    segments: 4 | 6 | 8;
+    color: string;
+  };
+}
+
 export interface SkillEntry {
   name: string;
   value: number;
@@ -164,8 +197,24 @@ export interface NpcRecord {
   trust: number;
   status: string;
   location: string;
+  locationId?: string | null;
+  attitude?: number;
+  wants?: string;
+  knowsAboutPC?: string;
+  voiceNote?: string;
+  lastShiftedTurn?: number;
   debt: string;
   notes: string;
+}
+
+export type LooseEndStatus = 'NEW' | 'HOT' | 'PAID_OFF';
+
+export interface LooseEndEntry {
+  id: string;
+  title: string;
+  locationId: string | null;
+  status: LooseEndStatus;
+  detail: string;
 }
 
 export interface CommsMessage {
@@ -294,6 +343,7 @@ export interface ChatMessage {
   model?: string;
   elapsed?: string;
   deltas?: DeltaPill[];
+  beats?: WorldBeat[];
   displayRoll?: DisplayRoll;
   truncated?: boolean;
 }
@@ -316,6 +366,16 @@ export interface GameClock {
   minutes: number;
 }
 
+export interface BeatCheckpoint {
+  id: string;
+  day: number;
+  timeStr: string;
+  locationName: string;
+  label: string;
+  turnCount: number;
+  snapshotJson: string;
+}
+
 export interface Campaign {
   schemaVersion?: number;
   slotId: number;
@@ -335,8 +395,11 @@ export interface Campaign {
   inventory: InventoryItem[];
   abilities: AbilityEntry[];
   storyArc: StoryArcState;
+  director: DirectorBoard;
+  clocks: ProgressClock[];
   locations: LocationNode[];
   npcs: NpcRecord[];
+  looseEnds: LooseEndEntry[];
   messages: CommsMessage[];
   scanner: ScannerFeedItem[];
   jobs: QuestJob[];
@@ -350,6 +413,7 @@ export interface Campaign {
   activeShop: ShopOffer | null;
   pendingRoll: PendingRoll | null;
   chat: ChatMessage[];
+  checkpoints: BeatCheckpoint[];
   undoStack: Omit<Campaign, 'undoStack'>[];
   obituary: Obituary | null;
 }
@@ -362,9 +426,12 @@ export interface StateDeltas {
   local_threat_delta?: number;
   major_threat_delta?: number;
   time_minutes_elapsed?: number;
+  set_time?: string;
+  advance_day?: boolean;
   location_id?: string;
   transport_location_id?: string;
   tier_label?: string;
+  rank?: string;
   harm_tier?: number;
   harm_tier_delta?: number;
   is_dead?: boolean;
@@ -391,10 +458,22 @@ export interface StateDeltas {
     faction?: string;
     trust_delta?: number;
     trust_set?: number;
+    attitude?: number;
+    attitude_delta?: number;
+    locationId?: string | null;
+    wants?: string;
+    knowsAboutPC?: string;
+    voiceNote?: string;
     status?: string;
     location?: string;
     debt?: string;
     notes?: string;
+  }>;
+  loose_ends_upsert?: Array<{
+    title: string;
+    locationId?: string | null;
+    status?: LooseEndStatus | string;
+    detail?: string;
   }>;
   messages_add?: Array<{ sender?: string; text: string }>;
   scanner_add?: Array<{ headline: string; detail?: string }>;
@@ -441,6 +520,20 @@ export interface StateDeltas {
     chapterGoal?: string;
     completed?: boolean;
   };
+  director_update?: {
+    stageTruth?: string;
+    offscreenThreads?: string[];
+  };
+  clocks_upsert?: Array<{
+    name: string;
+    segments?: number;
+    filled_delta?: number;
+    filled?: number;
+    kind?: ProgressClockKind | string;
+    trigger?: string;
+    reason?: string;
+  }>;
+  clocks_remove?: string[];
   scene?: {
     present_npcs?: string[];
     objective?: string;

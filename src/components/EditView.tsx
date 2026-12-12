@@ -1,10 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { Lock, Plus, Save, ShieldAlert, Trash2, Unlock } from 'lucide-react';
+import { ChevronDown, Compass, Lock, Plus, Save, ShieldAlert, Trash2, Unlock } from 'lucide-react';
 import { normalizeLocationSlug, placeNewLocationCoords } from '../engine/mapGraph';
-import { clamp, ensureCampaignFields, formatClock, formatMoney, uid } from '../engine/rpgEngine';
-import type { Campaign } from '../engine/types';
+import {
+  clamp,
+  CLOCK_KIND_COLORS,
+  ensureCampaignFields,
+  formatClock,
+  formatMoney,
+  getDaylightBand,
+  normalizeDirectorBoard,
+  normalizeProgressClock,
+  uid,
+} from '../engine/rpgEngine';
+import type { Campaign, ProgressClockKind } from '../engine/types';
+import { ClockPieSvg } from './ClockPieSvg';
+import { TimelineRail } from './TimelineRail';
 
-type EditSubtab = 'character' | 'scene' | 'world' | 'npcs' | 'json';
+type EditSubtab = 'character' | 'timeline' | 'scene' | 'world' | 'npcs' | 'json';
 
 interface BoundedNumberInputProps {
   value: number;
@@ -80,18 +92,24 @@ const BoundedNumberInput: React.FC<BoundedNumberInputProps> = ({
 interface Props {
   campaign: Campaign | null;
   godMode: boolean;
+  isBusy?: boolean;
   onToggleGodMode: (next: boolean) => void;
   onUpdateCampaign: (updater: (camp: Campaign) => void) => void;
   onReplaceCampaign: (next: Campaign) => void;
+  onSaveCheckpoint?: (label?: string) => void;
+  onRequestRewind?: (checkpointId: string) => void;
   onToast: (msg: string) => void;
 }
 
 export const EditView: React.FC<Props> = ({
   campaign,
   godMode,
+  isBusy = false,
   onToggleGodMode,
   onUpdateCampaign,
   onReplaceCampaign,
+  onSaveCheckpoint,
+  onRequestRewind,
   onToast,
 }) => {
   const [subtab, setSubtab] = useState<EditSubtab>('character');
@@ -103,6 +121,12 @@ export const EditView: React.FC<Props> = ({
   const [newQuestPay, setNewQuestPay] = useState('');
   const [newNpcName, setNewNpcName] = useState('');
   const [newNpcRole, setNewNpcRole] = useState('Contact');
+  const [newCanonLock, setNewCanonLock] = useState('');
+  const [newOffscreenThread, setNewOffscreenThread] = useState('');
+  const [newClockName, setNewClockName] = useState('');
+  const [newClockSegments, setNewClockSegments] = useState<4 | 6 | 8>(4);
+  const [newClockKind, setNewClockKind] = useState<ProgressClockKind>('danger');
+  const [newClockTrigger, setNewClockTrigger] = useState('');
 
   useEffect(() => {
     if (campaign && subtab === 'json') {
@@ -116,9 +140,12 @@ export const EditView: React.FC<Props> = ({
 
   const c = campaign.character;
   const h = campaign.hudConfig;
+  const director = normalizeDirectorBoard(campaign.director);
+  const daylightBand = getDaylightBand(campaign.clock?.minutes ?? 480);
 
   const tabs: Array<{ id: EditSubtab; label: string }> = [
     { id: 'character', label: 'Character & Skills' },
+    { id: 'timeline', label: 'Timeline' },
     { id: 'scene', label: 'Scene & Ledger' },
     { id: 'world', label: 'Locations & HUD' },
     { id: 'npcs', label: 'Quests & NPCs' },
@@ -243,9 +270,12 @@ export const EditView: React.FC<Props> = ({
 
           {/* Scene & Ledger Summary */}
           <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 space-y-2 text-xs">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-[var(--text)] m-0">Campaign Snapshot</h3>
               <span className="font-mono-tab text-[var(--muted)]">{formatClock(campaign.clock)}</span>
+            </div>
+            <div className="text-[var(--muted)]">
+              Daylight: <span className="text-[var(--text)] font-medium">{daylightBand}</span>
             </div>
             <div className="text-[var(--muted)]">
               Location: <span className="text-[var(--text)] font-medium">{curLoc?.name || c.locationId}</span>
@@ -267,6 +297,127 @@ export const EditView: React.FC<Props> = ({
               </div>
             )}
           </div>
+
+          {/* Active Progress Clocks (Read-Only) */}
+          {(campaign.clocks || []).length > 0 && (
+            <div
+              data-testid="sheet-clocks-readonly"
+              className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-[var(--text)] m-0">Progress Clocks</h3>
+                <span className="font-mono-tab text-[11px] text-[var(--muted)]">
+                  {(campaign.clocks || []).filter((clk) => !clk.completed).length} active
+                </span>
+              </div>
+              <div className="space-y-2">
+                {(campaign.clocks || []).map((clk) => (
+                  <div
+                    key={clk.id}
+                    className={`rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3 py-2 flex items-start gap-2.5 ${
+                      clk.completed ? 'opacity-60' : ''
+                    }`}
+                  >
+                    <ClockPieSvg
+                      filled={clk.filled}
+                      segments={clk.segments}
+                      color={CLOCK_KIND_COLORS[clk.kind] || '#ef4444'}
+                      size={18}
+                      className="mt-0.5"
+                    />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-[var(--text)] truncate">{clk.name}</span>
+                        <span className="font-mono-tab font-bold text-[var(--muted)] shrink-0">
+                          {clk.filled}/{clk.segments}
+                          {clk.completed ? ' · FULL' : ''}
+                        </span>
+                      </div>
+                      {clk.trigger && (
+                        <div className="text-[11px] text-[var(--muted)] leading-snug">
+                          {clk.trigger}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Visual Beat Timeline Rail (1-Tap Rewind) */}
+          <TimelineRail
+            campaign={campaign}
+            isBusy={isBusy}
+            onSaveCheckpoint={onSaveCheckpoint}
+            onRequestRewind={onRequestRewind}
+          />
+
+          {/* Collapsible Story Director & Canon Locks (Read-Only) */}
+          <details
+            data-testid="director-board-readonly"
+            className="group rounded-2xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden"
+          >
+            <summary className="list-none px-4 py-3 flex items-center justify-between gap-2 cursor-pointer select-none hover:bg-[var(--surface-alt)]/60 transition-colors">
+              <div className="flex items-start gap-2 min-w-0">
+                <Compass className="w-4 h-4 text-[var(--accent)] shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-[var(--text)] leading-snug">
+                    Story Director &amp; Canon Locks
+                  </div>
+                  <div className="font-mono-tab text-[11px] text-[var(--muted)]">
+                    GM Memory · {director.canonLocks.length} locks · {director.offscreenThreads.length} threads
+                  </div>
+                </div>
+              </div>
+              <ChevronDown
+                className="w-4 h-4 text-[var(--muted)] shrink-0 transition-transform group-open:rotate-180"
+                aria-hidden="true"
+              />
+            </summary>
+            <div className="px-4 pb-4 pt-2 border-t border-[var(--border)] space-y-3 text-xs">
+              <div className="space-y-1">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--accent)]">
+                  Canon Locks (Unbreakable)
+                </div>
+                {director.canonLocks.length === 0 ? (
+                  <p className="m-0 text-[var(--muted)]">No canon locks pinned yet.</p>
+                ) : (
+                  <ul className="m-0 pl-4 space-y-1 text-[var(--text)]/90 list-disc">
+                    {director.canonLocks.map((lock, idx) => (
+                      <li key={idx}>{lock}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <div className="space-y-1">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+                  Stage Truth
+                </div>
+                <p className="m-0 text-[var(--text)]/90 leading-relaxed">
+                  {director.stageTruth || 'No stage truth recorded yet.'}
+                </p>
+              </div>
+              <div className="space-y-1">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+                  Offscreen Threads ({director.offscreenThreads.length}/4)
+                </div>
+                {director.offscreenThreads.length === 0 ? (
+                  <p className="m-0 text-[var(--muted)]">No active offscreen threads.</p>
+                ) : (
+                  <ul className="m-0 pl-4 space-y-1 text-[var(--text)]/90 list-disc">
+                    {director.offscreenThreads.map((thread, idx) => (
+                      <li key={idx}>{thread}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <div className="text-[11px] text-[var(--muted)] pt-1 border-t border-[var(--border)] flex items-center gap-1.5">
+                <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>Pinned anti-drift memory sent to the GM every turn. Unlock God Mode below to edit.</span>
+              </div>
+            </div>
+          </details>
 
           {/* Deliberate Opt-In God Mode Unlock */}
           <div className="rounded-2xl bg-[var(--surface-alt)] border border-[var(--border)] p-4 flex items-center justify-between gap-3">
@@ -330,6 +481,203 @@ export const EditView: React.FC<Props> = ({
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
+        {/* Collapsible Story Director & Canon Locks (GM Memory) — Editable in God Mode */}
+        <details
+          data-testid="director-board-details"
+          className="group rounded-2xl bg-[var(--surface)] border border-[var(--border)] overflow-hidden"
+        >
+          <summary className="list-none px-4 py-3 flex items-center justify-between gap-2 cursor-pointer select-none hover:bg-[var(--surface-alt)]/60 transition-colors">
+            <div className="flex items-start gap-2 min-w-0">
+              <Compass className="w-4 h-4 text-[var(--accent)] shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[var(--text)] leading-snug">
+                  Story Director &amp; Canon Locks
+                </div>
+                <div className="font-mono-tab text-[11px] text-[var(--muted)]">
+                  GM Memory · {director.canonLocks.length} locks · {director.offscreenThreads.length}/4 threads
+                </div>
+              </div>
+            </div>
+            <ChevronDown
+              className="w-4 h-4 text-[var(--muted)] shrink-0 transition-transform group-open:rotate-180"
+              aria-hidden="true"
+            />
+          </summary>
+
+          <div className="px-4 pb-4 pt-3 border-t border-[var(--border)] space-y-4">
+            {/* Canon Locks */}
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-[var(--accent)]">
+                Canon Locks (Unbreakable World/Tone Boundaries)
+              </div>
+              <div className="space-y-2">
+                {director.canonLocks.map((lock, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <input
+                      data-testid={`director-canon-input-${idx}`}
+                      aria-label={`Canon lock ${idx + 1}`}
+                      className="flex-1 min-h-[38px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)]"
+                      value={lock}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        onUpdateCampaign((d) => {
+                          d.director = normalizeDirectorBoard(d.director);
+                          d.director.canonLocks[idx] = val;
+                        });
+                      }}
+                    />
+                    <button
+                      type="button"
+                      data-testid={`director-canon-del-${idx}`}
+                      aria-label={`Delete canon lock ${idx + 1}`}
+                      onClick={() =>
+                        onUpdateCampaign((d) => {
+                          d.director = normalizeDirectorBoard(d.director);
+                          d.director.canonLocks.splice(idx, 1);
+                        })
+                      }
+                      className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-[var(--muted)] hover:text-[var(--danger)] cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  data-testid="director-canon-add-input"
+                  aria-label="New canon lock"
+                  value={newCanonLock}
+                  onChange={(e) => setNewCanonLock(e.target.value)}
+                  placeholder="Add an unbreakable world or tone rule..."
+                  className="flex-1 min-h-[38px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)]"
+                />
+                <button
+                  type="button"
+                  data-testid="director-canon-add-btn"
+                  onClick={() => {
+                    const next = newCanonLock.trim();
+                    if (!next) return;
+                    onUpdateCampaign((d) => {
+                      d.director = normalizeDirectorBoard(d.director);
+                      d.director.canonLocks.push(next);
+                    });
+                    setNewCanonLock('');
+                    onToast('Canon lock pinned.');
+                  }}
+                  className="min-h-[38px] px-3 rounded-xl bg-[var(--accent)] text-[#0b0d11] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add
+                </button>
+              </div>
+            </div>
+
+            {/* Stage Truth */}
+            <label className="block space-y-1 text-xs text-[var(--muted)]">
+              <span className="font-semibold text-[var(--text)]">Stage Truth (Current Situation Anchor)</span>
+              <textarea
+                data-testid="director-stage-truth"
+                aria-label="Stage truth"
+                rows={2}
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] leading-relaxed resize-y"
+                value={director.stageTruth}
+                placeholder="1-2 factual sentences of who is where, what just happened, and the immediate stake..."
+                onChange={(e) => {
+                  const val = e.target.value;
+                  onUpdateCampaign((d) => {
+                    d.director = normalizeDirectorBoard(d.director);
+                    d.director.stageTruth = val;
+                  });
+                }}
+              />
+            </label>
+
+            {/* Offscreen Threads */}
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-[var(--text)]">
+                Offscreen Threads ({director.offscreenThreads.length}/4 Max)
+              </div>
+              <div className="space-y-2">
+                {director.offscreenThreads.map((thread, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <input
+                      data-testid={`director-thread-input-${idx}`}
+                      aria-label={`Offscreen thread ${idx + 1}`}
+                      className="flex-1 min-h-[38px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)]"
+                      value={thread}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        onUpdateCampaign((d) => {
+                          d.director = normalizeDirectorBoard(d.director);
+                          d.director.offscreenThreads[idx] = val;
+                        });
+                      }}
+                    />
+                    <button
+                      type="button"
+                      data-testid={`director-thread-del-${idx}`}
+                      aria-label={`Delete offscreen thread ${idx + 1}`}
+                      onClick={() =>
+                        onUpdateCampaign((d) => {
+                          d.director = normalizeDirectorBoard(d.director);
+                          d.director.offscreenThreads.splice(idx, 1);
+                        })
+                      }
+                      className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-[var(--muted)] hover:text-[var(--danger)] cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  data-testid="director-thread-add-input"
+                  aria-label="New offscreen thread"
+                  value={newOffscreenThread}
+                  disabled={director.offscreenThreads.length >= 4}
+                  onChange={(e) => setNewOffscreenThread(e.target.value)}
+                  placeholder={
+                    director.offscreenThreads.length >= 4
+                      ? 'Max 4 offscreen threads reached'
+                      : 'Add an offscreen rival, faction, or deadline...'
+                  }
+                  className="flex-1 min-h-[38px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] disabled:opacity-50"
+                />
+                <button
+                  type="button"
+                  data-testid="director-thread-add-btn"
+                  disabled={director.offscreenThreads.length >= 4}
+                  onClick={() => {
+                    const next = newOffscreenThread.trim();
+                    if (!next) return;
+                    onUpdateCampaign((d) => {
+                      d.director = normalizeDirectorBoard(d.director);
+                      if (d.director.offscreenThreads.length < 4) {
+                        d.director.offscreenThreads.push(next);
+                      }
+                    });
+                    setNewOffscreenThread('');
+                    onToast('Offscreen thread added.');
+                  }}
+                  className="min-h-[38px] px-3 rounded-xl bg-[var(--surface-alt)] border border-[var(--border)] text-xs font-semibold hover:border-[var(--accent)] disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add
+                </button>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        {subtab === 'timeline' && (
+          <TimelineRail
+            campaign={campaign}
+            isBusy={isBusy}
+            onSaveCheckpoint={onSaveCheckpoint}
+            onRequestRewind={onRequestRewind}
+          />
+        )}
+
         {subtab === 'character' && (
           <>
             <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 space-y-3">
@@ -613,6 +961,15 @@ export const EditView: React.FC<Props> = ({
                   />
                 </label>
               </div>
+              <div
+                data-testid="clock-daylight-band"
+                className="rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3 py-2 flex items-center justify-between gap-2 text-xs"
+              >
+                <span className="font-mono-tab font-semibold text-[var(--accent)]">
+                  {formatClock(campaign.clock)}
+                </span>
+                <span className="text-[var(--text)] font-medium truncate">{daylightBand}</span>
+              </div>
               <label className="block space-y-1 text-xs text-[var(--muted)]">
                 <span>Current Location</span>
                 <select
@@ -655,6 +1012,196 @@ export const EditView: React.FC<Props> = ({
                 />
                 <span>Combat Active</span>
               </label>
+            </div>
+
+            {/* Progress Clocks Editor */}
+            <div
+              data-testid="edit-clocks-section"
+              className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-[var(--text)] m-0">Progress Clocks</h3>
+                <span className="font-mono-tab text-[11px] text-[var(--muted)]">
+                  {(campaign.clocks || []).filter((clk) => !clk.completed).length}/4 active
+                </span>
+              </div>
+
+              {(campaign.clocks || []).length === 0 ? (
+                <p className="m-0 text-xs text-[var(--muted)]">
+                  No progress clocks yet. Add one below to track looming threats, rivals, or windows.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {(campaign.clocks || []).map((clk, idx) => (
+                    <div
+                      key={clk.id}
+                      data-testid={`edit-clock-row-${clk.id}`}
+                      className="rounded-xl bg-[var(--bg)] border border-[var(--border)] px-3 py-2.5 flex items-start justify-between gap-2.5"
+                    >
+                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                        <ClockPieSvg
+                          filled={clk.filled}
+                          segments={clk.segments}
+                          color={CLOCK_KIND_COLORS[clk.kind] || '#ef4444'}
+                          size={20}
+                          className="mt-0.5"
+                        />
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-semibold text-[var(--text)]">
+                              {clk.name}
+                            </span>
+                            <span
+                              data-testid={`edit-clock-count-${clk.id}`}
+                              className="font-mono-tab text-xs font-bold text-[var(--accent)]"
+                            >
+                              {clk.filled}/{clk.segments}
+                            </span>
+                            <span className="font-mono-tab text-[10px] uppercase text-[var(--muted)]">
+                              {clk.kind}
+                              {clk.completed ? ' · triggered' : ''}
+                            </span>
+                          </div>
+                          {clk.trigger && (
+                            <div className="text-[11px] text-[var(--muted)] leading-snug">
+                              {clk.trigger}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          data-testid={`edit-clock-dec-${clk.id}`}
+                          aria-label={`Decrement ${clk.name}`}
+                          disabled={clk.filled <= 0}
+                          onClick={() =>
+                            onUpdateCampaign((d) => {
+                              const target = d.clocks[idx];
+                              if (!target) return;
+                              target.filled = clamp(target.filled - 1, 0, target.segments);
+                              target.completed = target.filled >= target.segments;
+                            })
+                          }
+                          className="min-h-[32px] min-w-[32px] px-2 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] font-mono-tab text-xs font-bold text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer"
+                        >
+                          -1
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`edit-clock-inc-${clk.id}`}
+                          aria-label={`Increment ${clk.name}`}
+                          disabled={clk.filled >= clk.segments}
+                          onClick={() =>
+                            onUpdateCampaign((d) => {
+                              const target = d.clocks[idx];
+                              if (!target) return;
+                              target.filled = clamp(target.filled + 1, 0, target.segments);
+                              target.completed = target.filled >= target.segments;
+                              target.lastTickedTurn = d.turnCount;
+                            })
+                          }
+                          className="min-h-[32px] min-w-[32px] px-2 rounded-lg bg-[var(--surface-alt)] border border-[var(--border)] font-mono-tab text-xs font-bold text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer"
+                        >
+                          +1
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`edit-clock-del-${clk.id}`}
+                          aria-label={`Delete ${clk.name}`}
+                          onClick={() => {
+                            onUpdateCampaign((d) => {
+                              d.clocks.splice(idx, 1);
+                            });
+                            onToast(`Deleted clock: ${clk.name}`);
+                          }}
+                          className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--danger)] cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Inline Add Clock Form */}
+              <div className="pt-2 border-t border-[var(--border)] space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    data-testid="edit-clock-add-name"
+                    aria-label="New clock name"
+                    value={newClockName}
+                    onChange={(e) => setNewClockName(e.target.value)}
+                    placeholder="Clock name (e.g. Harbor Watch Patrol)"
+                    className="sm:col-span-2 min-h-[38px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)]"
+                  />
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <select
+                      data-testid="edit-clock-add-segments"
+                      aria-label="Clock segments"
+                      value={newClockSegments}
+                      onChange={(e) => setNewClockSegments(Number(e.target.value) as 4 | 6 | 8)}
+                      className="min-h-[38px] px-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] font-mono-tab text-xs text-[var(--text)]"
+                    >
+                      <option value={4}>4 seg</option>
+                      <option value={6}>6 seg</option>
+                      <option value={8}>8 seg</option>
+                    </select>
+                    <select
+                      data-testid="edit-clock-add-kind"
+                      aria-label="Clock kind"
+                      value={newClockKind}
+                      onChange={(e) => setNewClockKind(e.target.value as ProgressClockKind)}
+                      className="min-h-[38px] px-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)]"
+                    >
+                      <option value="danger">Danger</option>
+                      <option value="rival">Rival</option>
+                      <option value="opportunity">Opportunity</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    data-testid="edit-clock-add-trigger"
+                    aria-label="Clock trigger consequence"
+                    value={newClockTrigger}
+                    onChange={(e) => setNewClockTrigger(e.target.value)}
+                    placeholder="1-line fallout when clock fills..."
+                    className="flex-1 min-h-[38px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)]"
+                  />
+                  <button
+                    type="button"
+                    data-testid="edit-clock-add-btn"
+                    onClick={() => {
+                      const trimmed = newClockName.trim();
+                      if (!trimmed) {
+                        onToast('Enter a clock name first.');
+                        return;
+                      }
+                      const created = normalizeProgressClock({
+                        name: trimmed,
+                        segments: newClockSegments,
+                        filled: 0,
+                        kind: newClockKind,
+                        trigger: newClockTrigger.trim(),
+                        completed: false,
+                      });
+                      if (!created) return;
+                      onUpdateCampaign((d) => {
+                        if (!Array.isArray(d.clocks)) d.clocks = [];
+                        d.clocks.push(created);
+                      });
+                      setNewClockName('');
+                      setNewClockTrigger('');
+                      onToast(`Added clock: ${created.name}`);
+                    }}
+                    className="min-h-[38px] px-3 rounded-xl bg-[var(--accent)] text-[#0b0d11] text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add Clock
+                  </button>
+                </div>
+              </div>
             </div>
 
             <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-4 space-y-2">

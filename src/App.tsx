@@ -48,6 +48,8 @@ import {
   applyLegacyWorldToCampaign,
   applyStateDeltas,
   BOOTSTRAP_JSON_CONTRACT,
+  buildCanonCheckPrompt,
+  buildChronicleCompressPrompt,
   buildCompactStateSnapshot,
   buildCustomSkillsBootstrapBlock,
   buildEmptyCampaign,
@@ -56,7 +58,11 @@ import {
   buildStaticSystemPrompt,
   buildTurnRollReminder,
   buildWorldForgePrompt,
+  captureBeforeTurnCheckpointMeta,
+  CHRONICLE_COMPRESS_SYSTEM_PROMPT,
   clamp,
+  clampNpcAttitude,
+  createBeatCheckpoint,
   detectActiveWorldTitle,
   detectRiskyPlayerAction,
   ensureCampaignFields,
@@ -64,7 +70,12 @@ import {
   extractStreamingProse,
   formatClock,
   formatMoney,
+  getDaylightMeta,
+  maybeCaptureAutoCheckpoints,
   normalizeAbilityEntry,
+  normalizeDirectorBoard,
+  normalizeLooseEnd,
+  normalizeProgressClock,
   normalizeOpeningScene,
   normalizeStoryArc,
   packRollingHistory,
@@ -73,6 +84,7 @@ import {
   purchaseShopItem,
   resetTransientCampaignState,
   resolvePendingRollFromSheet,
+  restoreBeatCheckpoint,
   safeParseJson,
   sanitizeBootstrappedCharacter,
   selectRelevantLore,
@@ -177,13 +189,13 @@ export default function App() {
     onConfirm: () => void;
   } | null>(null);
 
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toastState, setToastState] = useState<{ msg: string; tone: 'default' | 'warn' } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  const showToast = useCallback((msg: string) => {
-    setToastMsg(msg);
+  const showToast = useCallback((msg: string, tone: 'default' | 'warn' = 'default') => {
+    setToastState({ msg, tone });
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 3600);
+    toastTimerRef.current = window.setTimeout(() => setToastState(null), tone === 'warn' ? 5200 : 3600);
   }, []);
 
   const campaign = activeSlotId ? slots[activeSlotId] || null : null;
@@ -360,8 +372,8 @@ export default function App() {
 
       try {
         const { rawText } = await requestChronicleCompress(
-          `Return ONLY valid JSON: {"chronicle_entry":"Exact 2-sentence canon summary preserving names, deals, injuries, and items.","lore_updates":[{"title":"","keywords":[""],"summary":""}],"npc_notes":[{"name":"","note":""}]}`,
-          `Compress turns ${startTurn}-${endTurn}:\n\n${transcript}`
+          CHRONICLE_COMPRESS_SYSTEM_PROMPT,
+          buildChronicleCompressPrompt(startTurn, endTurn, transcript)
         );
         const res = safeParseJson<{
           chronicle_entry?: string;
@@ -528,22 +540,33 @@ export default function App() {
         const liveJson = JSON.stringify(buildCompactStateSnapshot(working, compact));
 
         const isFixState = !isRoll && trimmed.toLowerCase().startsWith('/fix_state');
-        const looksRisky = detectRiskyPlayerAction(trimmed, isRoll);
+        const isCanonCheck = !isRoll && /^\/canon_check(?:\s|$)/i.test(trimmed);
+        const looksRisky = isCanonCheck ? false : detectRiskyPlayerAction(trimmed, isRoll);
         const rollReminder = buildTurnRollReminder({
           isRoll,
           isFixState,
+          isCanonCheck,
           combatActive: Boolean(working.combat?.active),
           looksRisky,
           narrationPov: settings.narrationPov,
         });
 
-        const finalUserMsg = `LIVE_STATE:${liveJson}${chronTxt}${loreTxt}${extraTxt}\n\nPLAYER_INPUT:\n${trimmed}\n\n${rollReminder}`;
-        const messages = [...history, { role: 'user' as const, text: finalUserMsg }];
+        const canonNote = isCanonCheck ? trimmed.replace(/^\/canon_check\s*/i, '').trim() : '';
+        const finalUserMsg = isCanonCheck
+          ? `LIVE_STATE:${liveJson}\n\n${buildCanonCheckPrompt(
+              working,
+              canonNote,
+              working.worldMd || settings.worldMd
+            )}\n\n${rollReminder}`
+          : `LIVE_STATE:${liveJson}${chronTxt}${loreTxt}${extraTxt}\n\nPLAYER_INPUT:\n${trimmed}\n\n${rollReminder}`;
+        const messages = isCanonCheck
+          ? [{ role: 'user' as const, text: finalUserMsg }]
+          : [...history, { role: 'user' as const, text: finalUserMsg }];
 
         const depth =
           settings.autoHighCombat && working.combat?.active ? 'MEDIUM' : settings.thinkingDepth;
 
-        const { rawText, usedModel, truncated } = await requestGmTurn({
+        const { rawText, usedModel, usedFallback, truncated } = await requestGmTurn({
           systemInstruction: sysPrompt,
           messages,
           thinkingDepth: depth,
@@ -553,7 +576,7 @@ export default function App() {
           onStreamText: (buf) => {
             const { prose, inStateBlock, isThinking, isCheckingRoll } = extractStreamingProse(buf);
             if (isThinking && !prose) {
-              setStreamingStatus('thinking...');
+              setStreamingStatus('GM is thinking...');
               return;
             }
             if (isCheckingRoll && !prose) {
@@ -566,6 +589,9 @@ export default function App() {
             }
           },
         });
+        if (usedFallback) {
+          showToast('Primary model failed — fallback used', 'warn');
+        }
 
         const elapsedSec = ((performance.now() - t0) / 1000).toFixed(1);
         const parsed = parseGameplayOutput(rawText);
@@ -578,14 +604,15 @@ export default function App() {
           working.activeShop = parsed.shop_offer;
           deltasToApply = stripShopAutoBuyDeltas(deltasToApply, parsed.shop_offer);
         }
-        const { pills, gotMessage, diedCause } = applyStateDeltas(working, deltasToApply);
+        const beforeCheckpointMeta = captureBeforeTurnCheckpointMeta(working);
+        const { pills, beats, gotMessage, diedCause } = applyStateDeltas(working, deltasToApply);
 
         if (gotMessage) {
           playSound('ping', settings.soundEnabled);
           vibrate([30, 40, 30], settings.hapticsEnabled);
         }
 
-        if (parsed.pending_roll && parsed.pending_roll.skill && working.status === 'ALIVE') {
+        if (!isCanonCheck && parsed.pending_roll && parsed.pending_roll.skill && working.status === 'ALIVE') {
           working.pendingRoll = resolvePendingRollFromSheet(parsed.pending_roll, working.character);
           working.suggestedChoices = [];
         } else {
@@ -602,8 +629,11 @@ export default function App() {
           model: usedModel,
           elapsed: elapsedSec,
           deltas: pills,
+          ...(beats.length > 0 ? { beats } : {}),
           truncated,
         });
+
+        maybeCaptureAutoCheckpoints(working, beforeCheckpointMeta);
 
         await persistCampaign(working);
         if (diedCause) setDeathOpen(true);
@@ -674,6 +704,49 @@ export default function App() {
       baseCampaignOverride: restored,
     });
   }, [campaign, isBusy, persistCampaign, sendPlayerTurn, showToast]);
+
+  const handleSaveCheckpoint = useCallback(
+    async (customLabel?: string) => {
+      if (!campaign || isBusy) return;
+      const copy = ensureCampaignFields(JSON.parse(JSON.stringify(campaign)) as Campaign);
+      const curLoc = copy.locations.find((l) => l.id === copy.character.locationId);
+      const fallbackLabel = curLoc
+        ? `Manual Save · ${curLoc.name}`
+        : `Manual Save · Turn ${copy.turnCount || 0}`;
+      const label = customLabel && customLabel.trim() ? customLabel.trim() : fallbackLabel;
+      const cp = createBeatCheckpoint(copy, label);
+      await persistCampaign(copy);
+      showToast(`Checkpoint saved: ${cp.label}`);
+    },
+    [campaign, isBusy, persistCampaign, showToast]
+  );
+
+  const handleRequestRewind = useCallback(
+    (checkpointId: string) => {
+      if (!campaign || isBusy) return;
+      const target = (campaign.checkpoints || []).find((cp) => cp.id === checkpointId);
+      if (!target) return;
+      setConfirmState({
+        title: 'Rewind Storyline?',
+        message: `Rewind to "${target.label}" (D${target.day} ${target.timeStr} · ${target.locationName}, Turn ${target.turnCount})? Turns and checkpoints after this beat will be discarded.`,
+        confirmLabel: '↺ Rewind Beat',
+        tone: 'danger',
+        onConfirm: () => {
+          setConfirmState(null);
+          const restored = restoreBeatCheckpoint(campaign, checkpointId);
+          if (!restored) {
+            showToast('Could not restore checkpoint snapshot.');
+            return;
+          }
+          setErrorBanner(null);
+          if (restored.status === 'ALIVE') setDeathOpen(false);
+          void persistCampaign(restored);
+          showToast(`Rewound to: ${target.label}`);
+        },
+      });
+    },
+    [campaign, isBusy, persistCampaign, showToast]
+  );
 
   const handleBuyShopItem = useCallback(
     async (itemIdx: number, zoneIdx: number) => {
@@ -757,9 +830,9 @@ export default function App() {
           const vibe = VIBE_CHIPS.find((v) => v.id === payload.vibeId) || VIBE_CHIPS[4];
           const legacyNote = buildLegacyBootstrapNote(payload.name, legacyWorld);
           const customSkillsBlock = buildCustomSkillsBootstrapBlock(customSkillsOverride);
-          userPrompt = `Bootstrap a brand-new Level 1 / starting-tier campaign strictly following the RULES and WORLD files.\nCharacter Name: ${payload.name}\nArchetype: ${vibe.label} (${vibe.desc})\nCampaign Scope: ${scopeDef.label} (${scopeDef.badge})\nConcept: ${payload.concept || 'Fit the world organically'}\nStarting Hook Preference: ${payload.hook || 'Pick the most exciting opening hook from the World Guide'}${legacyNote}${customSkillsBlock}\n${scopeBootstrapHint[chosenScope]}\nEnsure 6 core skills following the rules, starting inventory, starting abilities/spells/perks from the rules, 3-5 NPCs, and a vivid ${povPhrase} opening scene.`;
+          userPrompt = `Bootstrap a brand-new Level 1 / starting-tier campaign strictly following the RULES and WORLD files.\nCharacter Name: ${payload.name}\nArchetype: ${vibe.label} (${vibe.desc})\nCampaign Scope: ${scopeDef.label} (${scopeDef.badge})\nConcept: ${payload.concept || 'Fit the world organically'}\nStarting Hook Preference: ${payload.hook || 'Pick the most exciting opening hook from the World Guide'}${legacyNote}${customSkillsBlock}\n${scopeBootstrapHint[chosenScope]}\nSeed 2-3 initial Progress Clocks in "clocks" matching the World Guide and Campaign Scope (e.g. countdown deadline, rival race, or local investigation; segments 4, 6, or 8; kind "danger", "rival", or "opportunity"; concise 1-line trigger consequence).\nGive each NPC a clear locationId matching a map node, attitude (-2..+2), wants, knowsAboutPC, and voiceNote, and seed 1-2 initial entries in "looseEnds" matching the character's complication or opening situation.\nEnsure 6 core skills following the rules, starting inventory, starting abilities/spells/perks from the rules, 3-5 NPCs, and a vivid ${povPhrase} opening scene.`;
         } else {
-          userPrompt = `Convert these prior tabletop campaign notes into a clean active campaign JSON state matching the RULES and WORLD files. Preserve exact character stats, gear, abilities/spells, money, NPCs, and current situation, set storyArc.mode="${chosenScope}", and write a brief ${povPhrase} recap opening scene ready for the player's next move.\n\nPRIOR NOTES:\n${payload.importNotes}`;
+          userPrompt = `Convert these prior tabletop campaign notes into a clean active campaign JSON state matching the RULES and WORLD files. Preserve exact character stats, gear, abilities/spells, money, NPCs, active clocks (seed 2-3 Progress Clocks in "clocks" matching active threats/rivals/leads), and current situation, set storyArc.mode="${chosenScope}", and write a brief ${povPhrase} recap opening scene ready for the player's next move.\n\nPRIOR NOTES:\n${payload.importNotes}`;
         }
 
         const sourceRulesMd = legacyWorld?.rulesMd?.trim()
@@ -778,11 +851,14 @@ export default function App() {
         ).rulesMd;
 
         const sysPrompt = `You are a tabletop RPG campaign initializer. ${BOOTSTRAP_JSON_CONTRACT}\n\nWORLD CURRENCY & HUD GUIDE: Primary currency is ${parsedGuide.hudConfig.currency1Label} (${parsedGuide.hudConfig.currency1Symbol}), Secondary currency is ${parsedGuide.hudConfig.currency2Label} (${parsedGuide.hudConfig.currency2Symbol}), Local threat is ${parsedGuide.hudConfig.localThreatLabel}, Comms tab is ${parsedGuide.hudConfig.commsLabel}, Abilities tab is ${parsedGuide.hudConfig.abilitiesLabel || 'Abilities & Spells'}.\n\n--- RULES ---\n${trimClean(adaptedRules, 6000)}\n\n--- WORLD ---\n${trimClean(sourceWorldMd, 7000)}`;
-        const { rawText, usedModel } = await requestCampaignBootstrap(
+        const { rawText, usedModel, usedFallback } = await requestCampaignBootstrap(
           sysPrompt,
           userPrompt,
           settings.selectedModel
         );
+        if (usedFallback) {
+          showToast('Primary model failed — fallback used', 'warn');
+        }
         const data = safeParseJson<Record<string, unknown>>(rawText);
 
         const camp = buildEmptyCampaign(creatorState.slotId, {
@@ -927,11 +1003,27 @@ export default function App() {
             role: String(n.role || 'Local'),
             faction: String(n.faction || 'Independent'),
             trust: clamp(Number(n.trust) || 0, -100, 100),
+            attitude: n.attitude !== undefined ? clampNpcAttitude(n.attitude, 0) : undefined,
             status: String(n.status || 'ALIVE'),
             location: String(n.location || ''),
+            locationId:
+              n.locationId === null
+                ? null
+                : typeof n.locationId === 'string' && n.locationId.trim()
+                  ? n.locationId.trim()
+                  : undefined,
+            wants: String(n.wants || '').trim(),
+            knowsAboutPC: String(n.knowsAboutPC || '').trim(),
+            voiceNote: String(n.voiceNote || '').trim(),
             debt: String(n.debt || ''),
             notes: String(n.notes || ''),
           }));
+        }
+        if (Array.isArray(data.looseEnds)) {
+          camp.looseEnds = data.looseEnds
+            .map((le: unknown) => normalizeLooseEnd(le, camp.locations))
+            .filter((le): le is NonNullable<typeof le> => Boolean(le))
+            .slice(0, 6);
         }
         if (Array.isArray(data.messages)) {
           camp.messages = data.messages.map((m: Record<string, unknown>) => ({
@@ -962,6 +1054,18 @@ export default function App() {
           }));
         }
         camp.sceneState = normalizeOpeningScene(data.openingScene, camp);
+        camp.director = normalizeDirectorBoard(
+          data.director,
+          legacyWorld?.director
+            ? { canonLocks: legacyWorld.director.canonLocks, stageTruth: '', offscreenThreads: [] }
+            : null
+        );
+        if (Array.isArray(data.clocks)) {
+          camp.clocks = data.clocks
+            .map((clk: unknown) => normalizeProgressClock(clk))
+            .filter((clk): clk is NonNullable<typeof clk> => Boolean(clk))
+            .slice(0, 4);
+        }
         camp.suggestedChoices = Array.isArray(data.openingChoices)
           ? (data.openingChoices as string[]).slice(0, 3)
           : [];
@@ -980,6 +1084,7 @@ export default function App() {
           camp.chronicle = [];
           camp.lastCompressedTurn = 0;
         }
+        createBeatCheckpoint(camp, 'Opening Scene');
         await persistCampaign(camp);
         setActiveSlotId(camp.slotId);
         setCreatorError(null);
@@ -1311,12 +1416,15 @@ export default function App() {
       <EditView
         campaign={campaign}
         godMode={settings.godMode}
+        isBusy={isBusy}
         onToggleGodMode={(next) => {
           updateSettings({ godMode: next });
           showToast(next ? 'God Mode unlocked — manual edits enabled.' : 'Character Sheet locked.');
         }}
         onUpdateCampaign={updateActiveCampaign}
         onReplaceCampaign={(next) => void persistCampaign(next)}
+        onSaveCheckpoint={(label) => void handleSaveCheckpoint(label)}
+        onRequestRewind={handleRequestRewind}
         onToast={showToast}
       />
     );
@@ -1445,10 +1553,14 @@ export default function App() {
               )
             )}
 
-            <div className="px-1.5 sm:px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-left min-w-0">
+            <div
+              data-testid="hud-stat-clock"
+              className="px-1.5 sm:px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-left min-w-0"
+              title={getDaylightMeta(campaign.clock.minutes).band}
+            >
               <div className="text-[10px] text-[var(--muted)] truncate">Clock</div>
               <div className="font-mono-tab text-[11px] sm:text-xs font-bold text-[var(--text)] tracking-tight truncate">
-                {formatClock(campaign.clock)}
+                {formatClock(campaign.clock)} · {getDaylightMeta(campaign.clock.minutes).label}
               </div>
             </div>
           </div>
@@ -1543,6 +1655,12 @@ export default function App() {
                   setGearSubtab(3);
                   setCompanionTab('gear');
                   setMobileTab('gear');
+                }}
+                onDismissLooseEnd={(looseEndId) => {
+                  updateActiveCampaign((draft) => {
+                    draft.looseEnds = (draft.looseEnds || []).filter((le) => le.id !== looseEndId);
+                  });
+                  showToast('Loose end dismissed.');
                 }}
                 onContinueSandbox={() => {
                   updateActiveCampaign((draft) => {
@@ -1688,6 +1806,7 @@ export default function App() {
         }}
         onWipeSlot={(slotId) => void handleWipeSlot(slotId)}
         onImportBackup={(f) => void handleImportBackup(f)}
+        onSaveCheckpoint={() => void handleSaveCheckpoint()}
         onOpenWorldFiles={() => {
           setRosterOpen(false);
           setSettingsTab('files');
@@ -1863,12 +1982,18 @@ export default function App() {
       />
 
       {/* Toast Notification */}
-      {toastMsg && (
+      {toastState && (
         <div
           role="status"
-          className="fixed bottom-16 lg:bottom-5 left-1/2 -translate-x-1/2 z-[100] max-w-[90vw] px-4 py-2 rounded-xl bg-[var(--surface-elev)] border border-[var(--accent)] text-xs font-semibold text-[var(--text)] shadow-xl text-center pointer-events-none"
+          data-testid="toast-banner"
+          data-tone={toastState.tone}
+          className={`fixed bottom-16 lg:bottom-5 left-1/2 -translate-x-1/2 z-[100] max-w-[90vw] px-4 py-2 rounded-xl text-xs font-semibold shadow-xl text-center pointer-events-none border ${
+            toastState.tone === 'warn'
+              ? 'bg-amber-950/95 border-amber-400 text-amber-100'
+              : 'bg-[var(--surface-elev)] border-[var(--accent)] text-[var(--text)]'
+          }`}
         >
-          {toastMsg}
+          {toastState.msg}
         </div>
       )}
     </div>

@@ -360,7 +360,7 @@ export function defaultSettings(): AppSettings {
 
 export function createStarterCampaign(slotId = 1): Campaign {
   const now = Date.now();
-  return {
+  const starter: Campaign = {
     schemaVersion: CURRENT_SCHEMA_VERSION,
     slotId,
     status: 'ALIVE',
@@ -523,6 +523,39 @@ export function createStarterCampaign(slotId = 1): Campaign {
       chapterGoal: '',
       completed: false,
     },
+    director: {
+      canonLocks: [
+        'Grounded low-magic frontier fantasy: keep spells rare, costly, and torchlit — never high-magic superheroics',
+        'Keep boss relics (such as the Ember Vault sealed treasury) in their true dungeon depths until reached',
+        'Do not invent new MacGuffins ungrounded in Brindleford & The Sunken Keep',
+      ],
+      stageTruth:
+        'Rust-Tooth Goblins hold the stolen supply crates inside the Gatehouse armory; Elara’s silver censer lies deeper in the Flooded Crypts reliquary.',
+      offscreenThreads: [
+        'Fenwick Swift (rival scout at Old Stonebridge): eyeing the Sunken Keep side tunnel',
+        'Rust-Tooth Goblin patrol: fortifying the Gatehouse tripwire bells after dawn raid',
+      ],
+    },
+    clocks: [
+      {
+        id: 'clk_goblin_fortify',
+        name: 'Gatehouse Fortification',
+        segments: 4,
+        filled: 1,
+        kind: 'danger',
+        trigger: 'Rust-Tooth Goblins seal the Gatehouse breach and double the tripwire bells.',
+        completed: false,
+      },
+      {
+        id: 'clk_fenwick_race',
+        name: "Fenwick's Side-Tunnel Race",
+        segments: 6,
+        filled: 2,
+        kind: 'rival',
+        trigger: 'Fenwick Swift slips into the Flooded Crypts ahead of you and claims the reliquary.',
+        completed: false,
+      },
+    ],
     locations: [
       {
         id: 'brindleford',
@@ -616,8 +649,13 @@ export function createStarterCampaign(slotId = 1): Campaign {
         role: 'Innkeeper',
         faction: 'Brindleford',
         trust: 15,
+        attitude: 1,
         status: 'ALIVE',
         location: 'Brindleford Village',
+        locationId: 'brindleford',
+        wants: 'Collect her 12 gp lodging slate and keep tavern brawls outside.',
+        knowsAboutPC: 'Knows you arrived broke after the frontier ridge survey.',
+        voiceNote: 'Dry, brisk, taps pewter tankards when impatient.',
         debt: 'You owe her 12 gp for lodging.',
         notes: 'Runs The Rusty Lantern. Knows every delver who came back—and who did not.',
       },
@@ -627,8 +665,13 @@ export function createStarterCampaign(slotId = 1): Campaign {
         role: 'Blacksmith',
         faction: 'Brindleford',
         trust: 5,
+        attitude: 0,
         status: 'ALIVE',
         location: 'Brindleford Village',
+        locationId: 'brindleford',
+        wants: 'Recover dwarven iron scrap from the Gatehouse armory.',
+        knowsAboutPC: 'Recognizes your notched blade as frontier militia issue.',
+        voiceNote: 'Low gravel voice, talks in short hammer pauses.',
         debt: '',
         notes: 'Gruff ex-delver with a burn scar across his left forearm. Repairs armor and sells torches.',
       },
@@ -638,8 +681,13 @@ export function createStarterCampaign(slotId = 1): Campaign {
         role: 'Apothecary',
         faction: 'Brindleford',
         trust: 10,
+        attitude: 1,
         status: 'ALIVE',
         location: 'Brindleford Village',
+        locationId: 'brindleford',
+        wants: 'Retrieve her grandmother’s silver censer from the Flooded Crypts quietly.',
+        knowsAboutPC: 'Trusts you enough to slip a sealed note under your cup.',
+        voiceNote: 'Soft-spoken, checks doorways before naming prices.',
         debt: '',
         notes: 'Sells healing potions (25 gp). Quietly searching for a lost family silver censer.',
       },
@@ -649,10 +697,31 @@ export function createStarterCampaign(slotId = 1): Campaign {
         role: 'Rival Scout',
         faction: 'Free Delvers',
         trust: -5,
+        attitude: -1,
         status: 'ALIVE',
         location: 'Old Stonebridge Camp',
+        locationId: 'stonebridge',
+        wants: 'Beat you into the Sunken Keep side tunnel and strip the reliquary first.',
+        knowsAboutPC: 'Saw you asking questions about Whisperwood Trail last night.',
+        voiceNote: 'Smug grin, talks fast whenever hiding a shortcut.',
         debt: '',
         notes: 'Cocky treasure-hunter who trades dungeon shortcuts and steals unattended leads.',
+      },
+    ],
+    looseEnds: [
+      {
+        id: 'le_slate',
+        title: 'Unpaid 12 gp tavern slate at The Rusty Lantern',
+        locationId: 'brindleford',
+        status: 'NEW',
+        detail: 'Marta expects payment before nightfall or she locks your room chest.',
+      },
+      {
+        id: 'le_goblin_tracks',
+        title: 'Bootprints & broken arrow shaft on Whisperwood approach',
+        locationId: 'sunken_gate',
+        status: 'HOT',
+        detail: 'Rust-Tooth scouts spotted fresh delver tracks near the Gatehouse breach.',
       },
     ],
     messages: [
@@ -740,7 +809,25 @@ Across the common room, the scout curls a bandaged hand around a charcoal-smudge
         deltas: [],
       },
     ],
+    checkpoints: [],
     undoStack: [],
     obituary: null,
   };
+  const openingSnapshotJson = JSON.stringify({
+    ...starter,
+    checkpoints: [],
+    undoStack: [],
+  });
+  starter.checkpoints = [
+    {
+      id: 'cp_opening',
+      day: 1,
+      timeStr: '08:30',
+      locationName: 'Brindleford Village',
+      label: 'Opening Scene',
+      turnCount: 0,
+      snapshotJson: openingSnapshotJson,
+    },
+  ];
+  return starter;
 }

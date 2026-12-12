@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Compass,
   Expand,
+  Flame,
   Layers,
   LocateFixed,
   MapPin,
@@ -11,8 +12,17 @@ import {
   Navigation,
   Plus,
   RotateCcw,
+  Users,
 } from 'lucide-react';
-import { clamp } from '../engine/rpgEngine';
+import { resolveLocationRef } from '../engine/mapGraph';
+import {
+  clamp,
+  clampNpcAttitude,
+  getNpcAttitudeLabel,
+  getNpcMonogram,
+  isMapNodeHot,
+  isNpcAlive,
+} from '../engine/rpgEngine';
 import {
   buildTopoAtlas,
   computeShortestHops,
@@ -21,7 +31,7 @@ import {
   MAP_WORLD_W,
   type TerrainGlyph,
 } from '../engine/topoMap';
-import type { Campaign } from '../engine/types';
+import type { Campaign, NpcRecord } from '../engine/types';
 
 interface Props {
   campaign: Campaign | null;
@@ -352,9 +362,23 @@ export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onR
   );
   const hasVault = campaign.inventory.some((i) => i.zoneIdx === 2);
 
-  const localNpcs = campaign.npcs.filter((n) =>
-    (n.location || '').toLowerCase().includes(selected.name.toLowerCase())
+  const npcsByLocId = new Map<string, NpcRecord[]>();
+  for (const npc of campaign.npcs || []) {
+    if (!isNpcAlive(npc)) continue;
+    const resolvedId =
+      (npc.locationId && locById[npc.locationId] ? npc.locationId : null) ||
+      (npc.location ? resolveLocationRef(npc.location, campaign.locations) : null);
+    if (!resolvedId) continue;
+    const list = npcsByLocId.get(resolvedId) || [];
+    list.push(npc);
+    npcsByLocId.set(resolvedId, list);
+  }
+
+  const localNpcs = npcsByLocId.get(selected.id) || [];
+  const localLooseEnds = (campaign.looseEnds || []).filter(
+    (le) => le.status !== 'PAID_OFF' && le.locationId === selected.id
   );
+  const selectedHot = isMapNodeHot(selected, campaign.looseEnds || [], campaign.clocks || []);
   const localJobs = campaign.jobs.filter((j) => j.status === 'ACTIVE' && j.locationId === selected.id);
 
   // Derived SVG viewBox from camera
@@ -401,10 +425,9 @@ export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onR
   const stashLegend = campaign.hudConfig.zones?.[2] || 'Stash';
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest('button')) return;
+    if ((e.target as Element).closest('button')) return;
     const el = viewportRef.current;
     if (!el) return;
-    el.setPointerCapture?.(e.pointerId);
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (pointersRef.current.size === 1) {
@@ -419,6 +442,7 @@ export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onR
         pinchZoom: camera.zoom,
       };
     } else if (pointersRef.current.size === 2) {
+      el.setPointerCapture?.(e.pointerId);
       const pts = Array.from(pointersRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       dragStateRef.current.pinchDist = dist || 1;
@@ -450,6 +474,11 @@ export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onR
     if (!dragStateRef.current.moved && Math.hypot(dxPx, dyPx) > 6) {
       dragStateRef.current.moved = true;
       setIsDragging(true);
+      try {
+        el.setPointerCapture?.(e.pointerId);
+      } catch {
+        // ignore if pointer is no longer active
+      }
     }
     if (dragStateRef.current.moved) {
       const worldPerPxX = (MAP_WORLD_W / camera.zoom) / rect.width;
@@ -838,10 +867,18 @@ export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onR
             const hasQuest = activeQuestLocs.has(loc.id);
             const ringCol = THREAT_COLORS[clamp(loc.threat || 0, 0, 5)];
             const shortName = loc.name.length > 22 ? `${loc.name.slice(0, 21)}…` : loc.name;
+            const nodeNpcs = (npcsByLocId.get(loc.id) || []).slice(0, 3);
+            const hotInfo = isMapNodeHot(loc, campaign.looseEnds || [], campaign.clocks || []);
+            const npcAngles =
+              nodeNpcs.length === 1
+                ? [-90]
+                : nodeNpcs.length === 2
+                  ? [-125, -55]
+                  : [-138, -90, -42];
 
             const tooltipSummary = `${loc.name} · ${loc.status || loc.faction || 'Neutral'} · ${campaign.hudConfig.localThreatLabel} ${loc.threat || 0}/5${
-              loc.description || loc.subtitle ? ` — ${loc.description || loc.subtitle}` : ''
-            }`;
+              hotInfo.hot && hotInfo.reason ? ` · Hot: ${hotInfo.reason}` : ''
+            }${loc.description || loc.subtitle ? ` — ${loc.description || loc.subtitle}` : ''}`;
 
             return (
               <g
@@ -860,7 +897,7 @@ export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onR
                 onMouseLeave={() => setHoveredId((cur) => (cur === loc.id ? null : cur))}
                 onFocus={() => setHoveredId(loc.id)}
                 onBlur={() => setHoveredId((cur) => (cur === loc.id ? null : cur))}
-                className="cursor-pointer"
+                className="cursor-pointer focus:outline-none"
                 role="button"
                 tabIndex={0}
                 aria-label={`Select location ${loc.name}`}
@@ -872,6 +909,19 @@ export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onR
                 }}
               >
                 <title>{tooltipSummary}</title>
+                {hotInfo.hot && (
+                  <circle
+                    data-testid={`map-hot-halo-${loc.id}`}
+                    className="map-hot-halo"
+                    cx={topo.wx}
+                    cy={topo.wy}
+                    r={6.3 * invScale}
+                    fill="none"
+                    stroke={hotInfo.tone === 'crimson' ? '#ef4444' : '#f59e0b'}
+                    strokeWidth={0.55 * invScale}
+                    strokeDasharray="1.8 1.2"
+                  />
+                )}
                 {locHere && (
                   <circle
                     cx={topo.wx}
@@ -905,6 +955,47 @@ export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onR
                 {locHere && (
                   <circle cx={topo.wx} cy={topo.wy} r={1.25 * invScale} fill="var(--accent-2)" />
                 )}
+                {/* Living NPC Monogram Tokens tucked around upper arc */}
+                {nodeNpcs.map((npc, idx) => {
+                  const rad = (npcAngles[idx] * Math.PI) / 180;
+                  const dist = 4.65 * invScale;
+                  const nx = topo.wx + Math.cos(rad) * dist;
+                  const ny = topo.wy + Math.sin(rad) * dist;
+                  const att = clampNpcAttitude(npc.attitude, 0);
+                  const strokeCol =
+                    att < 0
+                      ? '#ef4444'
+                      : att >= 2
+                        ? '#eab308'
+                        : att > 0
+                          ? '#22c55e'
+                          : '#94a3b8';
+                  const mono = getNpcMonogram(npc.name);
+                  return (
+                    <g key={npc.id} data-testid={`map-npc-token-${loc.id}-${idx}`}>
+                      <title>{`${npc.name} (${npc.role} · ${getNpcAttitudeLabel(att)})`}</title>
+                      <circle
+                        cx={nx}
+                        cy={ny}
+                        r={1.65 * invScale}
+                        fill="var(--bg)"
+                        stroke={strokeCol}
+                        strokeWidth={0.48 * invScale}
+                      />
+                      <text
+                        x={nx}
+                        y={ny + 0.48 * invScale}
+                        textAnchor="middle"
+                        fontSize={1.32 * invScale}
+                        fontWeight="700"
+                        fontFamily="var(--font-mono)"
+                        fill={strokeCol}
+                      >
+                        {mono}
+                      </text>
+                    </g>
+                  );
+                })}
                 {isTransport && (
                   <text
                     x={topo.wx + 3.2 * invScale}
@@ -1150,6 +1241,9 @@ export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onR
           <span>
             <strong className="text-[var(--accent-2)]">~</strong> {atlas.genreMeta.waterwayLegend}
           </span>
+          <span>
+            <strong className="text-[#ef4444]">◌</strong> Hot Zone
+          </span>
         </div>
         <div className="flex items-center gap-1.5">
           <button
@@ -1271,11 +1365,103 @@ export const MapView: React.FC<Props> = ({ campaign, worldMd = '', onTravel, onR
             </div>
           )}
 
+          {selectedHot.hot && selectedHot.reason && (
+            <div className="pt-2 border-t border-[var(--border)] flex items-center gap-1.5 text-xs">
+              <Flame
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  selectedHot.tone === 'crimson' ? 'text-[#ef4444]' : 'text-[#f59e0b]'
+                }`}
+                aria-hidden="true"
+              />
+              <span className="font-semibold text-[var(--text)]">Hot District:</span>
+              <span className="text-[var(--muted)] truncate">{selectedHot.reason}</span>
+            </div>
+          )}
+
           {localNpcs.length > 0 && (
-            <div className="pt-2 border-t border-[var(--border)]">
-              <div className="text-xs font-semibold text-[var(--muted)] mb-1">Known Characters</div>
-              <div className="text-sm text-[var(--text)]">
-                {localNpcs.map((n) => `${n.name} (${n.role})`).join(' · ')}
+            <div data-testid="map-inspector-npcs" className="pt-2 border-t border-[var(--border)] space-y-1.5">
+              <div className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--muted)]">
+                <Users className="w-3.5 h-3.5 text-[var(--accent-2)]" aria-hidden="true" />
+                <span>NPCs Spotted Here</span>
+              </div>
+              <div className="space-y-1.5">
+                {localNpcs.map((n) => {
+                  const att = clampNpcAttitude(n.attitude, 0);
+                  const attLabel = getNpcAttitudeLabel(att);
+                  const badgeCol =
+                    att < 0
+                      ? 'border-[#ef4444] text-[#fca5a5]'
+                      : att >= 2
+                        ? 'border-[#eab308] text-[#fef08a]'
+                        : att > 0
+                          ? 'border-[#22c55e] text-[#bbf7d0]'
+                          : 'border-[#94a3b8]/70 text-[var(--muted)]';
+                  return (
+                    <div
+                      key={n.id}
+                      className="rounded-lg bg-[var(--bg)]/80 border border-[var(--border)]/80 px-2.5 py-1.5 flex items-start gap-2"
+                    >
+                      <span
+                        className={`w-6 h-6 mt-0.5 rounded-full bg-[var(--surface-elev)] border flex items-center justify-center font-mono-tab text-[10px] font-bold shrink-0 ${badgeCol}`}
+                      >
+                        {getNpcMonogram(n.name)}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-[var(--text)] truncate">
+                            {n.name}{' '}
+                            <span className="font-normal text-[var(--muted)]">· {n.role}</span>
+                          </span>
+                          <span className={`font-mono-tab text-[10px] font-semibold shrink-0 ${badgeCol.split(' ')[1]}`}>
+                            {attLabel}
+                          </span>
+                        </div>
+                        {n.wants && (
+                          <div className="text-[11px] text-[var(--muted)] truncate mt-0.5">
+                            Wants: {n.wants}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {localLooseEnds.length > 0 && (
+            <div data-testid="map-inspector-loose-ends" className="pt-2 border-t border-[var(--border)] space-y-1.5">
+              <div className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--muted)]">
+                <Flame className="w-3.5 h-3.5 text-[#f59e0b]" aria-hidden="true" />
+                <span>Active Loose Ends Here</span>
+              </div>
+              <div className="space-y-1.5">
+                {localLooseEnds.map((le) => (
+                  <div
+                    key={le.id}
+                    className={`rounded-r-lg rounded-l-sm bg-[var(--bg)]/80 border border-[var(--border)]/80 border-l-[3px] px-2.5 py-1.5 ${
+                      le.status === 'HOT' ? 'border-l-[#ef4444]' : 'border-l-[#f59e0b]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`font-mono-tab text-[10px] font-bold uppercase ${
+                          le.status === 'HOT' ? 'text-[#f87171]' : 'text-[#fbbf24]'
+                        }`}
+                      >
+                        {le.status}
+                      </span>
+                      <span className="text-xs font-semibold text-[var(--text)] truncate">
+                        {le.title}
+                      </span>
+                    </div>
+                    {le.detail && (
+                      <div className="text-[11px] text-[var(--muted)] leading-snug mt-0.5">
+                        {le.detail}
+                      </div>
+                    )}
+                  </div>
+                ))}
               </div>
             </div>
           )}

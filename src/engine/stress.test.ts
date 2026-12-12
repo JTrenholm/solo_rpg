@@ -9,6 +9,9 @@ import {
   applyLegacyWorldToCampaign,
   applyStateDeltas,
   BOOTSTRAP_JSON_CONTRACT,
+  buildCanonCheckPrompt,
+  buildChronicleCompressPrompt,
+  buildClockWedgePaths,
   buildCompactStateSnapshot,
   buildCustomSkillsBootstrapBlock,
   buildEmptyCampaign,
@@ -21,6 +24,11 @@ import {
   buildTurnRollReminder,
   buildWorldForgePrompt,
   CAMPAIGN_SCOPES,
+  captureBeforeTurnCheckpointMeta,
+  CHRONICLE_COMPRESS_SYSTEM_PROMPT,
+  clampNpcAttitude,
+  CLOCK_KIND_COLORS,
+  createBeatCheckpoint,
   DEFAULT_FALLBACK_SKILL_NAMES,
   detectDefaultScopeFromWorldMd,
   detectRiskyPlayerAction,
@@ -28,23 +36,37 @@ import {
   extractStreamingProse,
   formatMoney,
   getCustomSkillsRemaining,
+  getDaylightBand,
+  getDaylightMeta,
+  getNpcAttitudeLabel,
+  getNpcMonogram,
+  hasBoardNotification,
+  isMapNodeHot,
   isShopItemRepeatable,
+  MAX_BEAT_CHECKPOINTS,
+  maybeCaptureAutoCheckpoints,
+  normalizeDirectorBoard,
+  normalizeLooseEnd,
   normalizeOpeningScene,
+  normalizeProgressClock,
   normalizeStoryArc,
   parseGameplayOutput,
   parseRulesSkillConfig,
   parseWorldForgeOutput,
   PROSE_STATE_CONTRACT,
   purchaseShopItem,
+  renderClockSvg,
   resetCustomSkills,
   resetTransientCampaignState,
   resolveD100Roll,
   resolvePendingRollFromSheet,
+  restoreBeatCheckpoint,
   rollDiceExpr,
   sanitizeBootstrappedCharacter,
   sanitizeNarrativeProse,
   selectRelevantLore,
   stripShopAutoBuyDeltas,
+  stripThinkBlocks,
   WORLD_FORGE_TONES,
 } from './rpgEngine';
 import { buildTopoAtlas, computeShortestHops } from './topoMap';
@@ -899,9 +921,9 @@ test('parseGameplayOutput strips stray <<<END>>>, orphaned <<<STATE>>>, and uncl
 });
 
 test('Decision-First PROSE_STATE_CONTRACT and extractStreamingProse prevent tag flashing and surface calculating odds', () => {
+  assert.ok(PROSE_STATE_CONTRACT.includes('<<<THINK>>>'));
   assert.ok(PROSE_STATE_CONTRACT.includes('<<<ROLL>>>'));
   assert.ok(PROSE_STATE_CONTRACT.includes('<<<PROSE>>>'));
-  assert.ok(PROSE_STATE_CONTRACT.includes('<<<NARRATE>>>'));
   assert.ok(PROSE_STATE_CONTRACT.includes('NEVER deduct ammo, spend ability uses, inflict harm'));
 
   // Partial opening tags (< 13 chars starting with <) must never flash
@@ -992,7 +1014,7 @@ test('client-side risky-action detector flags risky verbs, respects safe negatio
     combatActive: true,
     looksRisky: false,
   });
-  assert.ok(resolvedPrompt.includes('<<<NARRATE>>>'));
+  assert.ok(resolvedPrompt.includes('<<<PROSE>>>'));
   assert.ok(resolvedPrompt.includes('D100 ROLL ALREADY RESOLVED ABOVE'));
 
   const safePrompt = buildTurnRollReminder({
@@ -1002,7 +1024,7 @@ test('client-side risky-action detector flags risky verbs, respects safe negatio
     looksRisky: false,
   });
   assert.ok(safePrompt.includes('<<<ROLL>>>{...}<<<PROSE>>>'));
-  assert.ok(safePrompt.includes('<<<NARRATE>>>'));
+  assert.ok(safePrompt.includes('<<<PROSE>>>'));
 });
 
 test('legacy world continuity keeps new hero chronicle clean, creates single third-person lore entry, and guards buildStaticSystemPrompt', () => {
@@ -1670,10 +1692,799 @@ test('Quick Create point-buy skill parser, archetype preset allocator, bounds en
   assert.deepEqual(overridden.skills, rogue.skills);
 });
 
+test('Story Director Board pins canonLocks in LIVE_STATE and blocks director_update from overwriting canonLocks', () => {
+  // 1. Empty & starter campaigns initialize valid director board
+  const empty = buildEmptyCampaign(1);
+  assert.deepEqual(empty.director, { canonLocks: [], stageTruth: '', offscreenThreads: [] });
 
+  const starter = createStarterCampaign(1);
+  assert.ok(starter.director.canonLocks.length >= 3);
+  assert.ok(starter.director.stageTruth.length > 10);
+  assert.ok(starter.director.offscreenThreads.length >= 1);
 
+  // ensureCampaignFields upgrades legacy saves missing director
+  const legacySave = buildEmptyCampaign(2) as unknown as Record<string, unknown>;
+  delete legacySave.director;
+  const upgraded = ensureCampaignFields(legacySave as unknown as Campaign);
+  assert.deepEqual(upgraded.director, { canonLocks: [], stageTruth: '', offscreenThreads: [] });
 
+  // 2. LIVE_STATE always includes director board
+  const snap = buildCompactStateSnapshot(starter, true) as {
+    director?: { canonLocks: string[]; stageTruth: string; offscreenThreads: string[] };
+  };
+  assert.deepEqual(snap.director?.canonLocks, starter.director.canonLocks);
+  assert.equal(snap.director?.stageTruth, starter.director.stageTruth);
 
+  // 3. director_update updates stageTruth & offscreenThreads (max 4), NEVER deletes or overwrites canonLocks
+  const pinnedLocks = [...starter.director.canonLocks];
+  const sneakyUpdate = {
+    director_update: {
+      canonLocks: ['Overwritten by rogue AI'],
+      stageTruth: 'Rowan stands outside the Sunken Keep gate at dusk with Marta watching the road.',
+      offscreenThreads: [
+        'Thread 1: Cultist scouts sweep the ridge',
+        'Thread 2: Bailiff levies a curfew tax',
+        'Thread 3: Old Tomas hides the lantern oil',
+        'Thread 4: River barge departs at dawn',
+        'Thread 5: Should be capped at 4',
+      ],
+    },
+  } as unknown as Parameters<typeof applyStateDeltas>[1];
 
+  applyStateDeltas(starter, sneakyUpdate);
+  assert.deepEqual(starter.director.canonLocks, pinnedLocks, 'canonLocks must never be overwritten by director_update');
+  assert.equal(
+    starter.director.stageTruth,
+    'Rowan stands outside the Sunken Keep gate at dusk with Marta watching the road.'
+  );
+  assert.equal(starter.director.offscreenThreads.length, 4);
+
+  // 4. Contracts & engine laws enforce ANTI-DRIFT CANON LAW and bootstrap director schema
+  assert.ok(BOOTSTRAP_JSON_CONTRACT.includes('"director"'));
+  assert.ok(PROSE_STATE_CONTRACT.includes('director_update:{stageTruth,offscreenThreads}'));
+  const laws = buildHardcodedEngineLaws(starter, defaultSettings());
+  assert.ok(laws.includes('ANTI-DRIFT CANON LAW'));
+  assert.ok(laws.includes('CLOCK & LIGHT LAW'));
+  assert.ok(laws.includes('Medical healing'));
+});
+
+test('Deterministic Clock & Daylight Anchoring maps all 6 bands and supports set_time + advance_day', () => {
+  // Exact 6 daylight band boundaries
+  assert.equal(getDaylightBand(0), 'DEEP NIGHT (pitch dark, curfew/quiet)');
+  assert.equal(getDaylightBand(299), 'DEEP NIGHT (pitch dark, curfew/quiet)');
+  assert.equal(getDaylightBand(300), 'DAWN (early grey light)');
+  assert.equal(getDaylightBand(449), 'DAWN (early grey light)');
+  assert.equal(getDaylightBand(450), 'MORNING (daylight)');
+  assert.equal(getDaylightBand(719), 'MORNING (daylight)');
+  assert.equal(getDaylightBand(720), 'AFTERNOON (daylight)');
+  assert.equal(getDaylightBand(1019), 'AFTERNOON (daylight)');
+  assert.equal(getDaylightBand(1020), 'DUSK (twilight, lanterns lighting)');
+  assert.equal(getDaylightBand(1169), 'DUSK (twilight, lanterns lighting)');
+  assert.equal(getDaylightBand(1170), 'NIGHT (darkness, patrols/lanterns)');
+  assert.equal(getDaylightBand(1439), 'NIGHT (darkness, patrols/lanterns)');
+
+  // LIVE_STATE.clock exposes timeOfDay
+  const camp = createStarterCampaign(1);
+  camp.clock = { day: 1, minutes: 540 }; // 09:00
+  const snap = buildCompactStateSnapshot(camp, false) as {
+    clock?: { display: string; day: number; minutes: number; timeOfDay: string };
+  };
+  assert.equal(snap.clock?.display, 'D1 09:00');
+  assert.equal(snap.clock?.timeOfDay, 'MORNING (daylight)');
+
+  // set_time forward same day (09:00 -> 20:00) skips time_minutes_elapsed on same turn
+  const res1 = applyStateDeltas(camp, { set_time: '20:00', time_minutes_elapsed: 45 });
+  assert.equal(camp.clock.day, 1);
+  assert.equal(camp.clock.minutes, 1200);
+  assert.ok(res1.pills.some((p) => p.text === 'Time: D1 20:00'));
+
+  // set_time earlier than current (20:00 -> 08:00) automatically advances day += 1
+  const res2 = applyStateDeltas(camp, { set_time: '08:00' });
+  assert.equal(camp.clock.day, 2);
+  assert.equal(camp.clock.minutes, 480);
+  assert.ok(res2.pills.some((p) => p.text === 'Time: D2 08:00'));
+
+  // explicit advance_day: true advances day even when target > current (08:00 -> 14:30 next day)
+  const res3 = applyStateDeltas(camp, { set_time: '14:30', advance_day: true });
+  assert.equal(camp.clock.day, 3);
+  assert.equal(camp.clock.minutes, 870);
+  assert.ok(res3.pills.some((p) => p.text === 'Time: D3 14:30'));
+});
+
+test('State Sanitizers protect rank from Harm words, auto-clear non-permanent injuries at harmTier 0, and /canon_check bypasses Roll Lock', () => {
+  const camp = createStarterCampaign(1);
+  camp.character.tier = 'Scout';
+
+  // 1. Protect rank/tier_label from Harm states
+  for (const harmWord of ['OK', 'scuffed', 'Grazed', 'BRUISED', 'Wounded', 'Critical', 'DOWN']) {
+    applyStateDeltas(camp, { tier_label: harmWord, rank: harmWord });
+    assert.equal(camp.character.tier, 'Scout', `Rank must ignore harm word: ${harmWord}`);
+  }
+  // Valid rank update still works
+  applyStateDeltas(camp, { rank: 'Warden' });
+  assert.equal(camp.character.tier, 'Warden');
+
+  // 2. Dropping harmTier to 0 auto-clears non-[Permanent] injuries and preserves [Permanent] ones
+  camp.character.harmTier = 2;
+  camp.character.injuries = [
+    { id: 'i1', name: 'Cracked Rib', tier: 2, penaltyPct: -15 },
+    { id: 'i2', name: 'Graze Wound', tier: 1, penaltyPct: -10 },
+    { id: 'i3', name: '[Permanent] Old Knee Scar', tier: 1, penaltyPct: -5 },
+  ];
+  const healRes = applyStateDeltas(camp, { harm_tier_delta: -2 });
+  assert.equal(camp.character.harmTier, 0);
+  assert.equal(camp.character.injuries.length, 1);
+  assert.equal(camp.character.injuries[0].name, '[Permanent] Old Knee Scar');
+  assert.ok(healRes.pills.some((p) => p.text === 'Injuries Cleared (2)'));
+
+  // 3. /canon_check prompt bundles recent 8 turns, director, daylight, and worldMd, and reminder forbids Roll Lock
+  camp.chat = Array.from({ length: 10 }, (_, idx) => ({
+    id: `m${idx}`,
+    role: idx % 2 === 0 ? ('player' as const) : ('gm' as const),
+    text: `Turn message #${idx + 1}`,
+    time: 'Day 1, 09:00',
+  }));
+  const canonPrompt = buildCanonCheckPrompt(camp, 'Check why the sun vanished at noon', DEFAULT_WORLD_MD);
+  assert.ok(canonPrompt.includes('CANON CONTINUITY AUDIT (/canon_check)'));
+  assert.ok(canonPrompt.includes('Check why the sun vanished at noon'));
+  assert.ok(canonPrompt.includes('Turn message #10'));
+  assert.ok(!canonPrompt.includes('Turn message #1\n')); // sliced to last 8
+  assert.ok(canonPrompt.includes('PINNED DIRECTOR BOARD'));
+  assert.ok(canonPrompt.includes('CANONICAL WORLD GUIDE REFERENCE'));
+
+  const canonReminder = buildTurnRollReminder({
+    isRoll: false,
+    isFixState: false,
+    isCanonCheck: true,
+    combatActive: true,
+    looksRisky: false,
+    narrationPov: 'second',
+  });
+  assert.ok(canonReminder.includes('<<<NARRATE>>>'));
+  assert.ok(canonReminder.includes('pending_roll: null'));
+
+  // normalizeDirectorBoard trims and deduplicates cleanly
+  const normalized = normalizeDirectorBoard({
+    canonLocks: ['  Lock A  ', 'Lock A', 'Lock B'],
+    stageTruth: '  Truth  ',
+    offscreenThreads: ['T1', 'T2', 'T3', 'T4', 'T5'],
+  });
+  assert.deepEqual(normalized.canonLocks, ['Lock A', 'Lock B']);
+  assert.equal(normalized.stageTruth, 'Truth');
+  assert.equal(normalized.offscreenThreads.length, 4);
+});
+
+test('Phase 1: hidden <<<THINK>>> scratchpad strips cleanly during streaming and final parse, and Anti-Slop law is enforced', () => {
+  // 1. Partial opening tag & mid-thought block stay hidden with isThinking=true
+  const partialTag = extractStreamingProse('<<<THI');
+  assert.equal(partialTag.isThinking, true);
+  assert.equal(partialTag.prose, '');
+
+  const midThought = extractStreamingProse(
+    '<<<THINK>>>\n1) Echo: Marta remembers the 12 gp debt.\n2) Subtext: She wants the road cleared.'
+  );
+  assert.equal(midThought.isThinking, true);
+  assert.equal(midThought.prose, '');
+
+  // 2. Closed <<<THINK>>> followed by <<<PROSE>>> streams ONLY clean narrative
+  const streamingProse = extractStreamingProse(
+    '<<<THINK>>>\n1) Echo: Debt\n2) Subtext: Nervous\n3) World: Fog lifts\n4) Edge: Knock on door\n<<<END_THINK>>>\n<<<PROSE>>>\nMarta sets the pewter cup down hard.'
+  );
+  assert.equal(streamingProse.isThinking, false);
+  assert.equal(streamingProse.prose, 'Marta sets the pewter cup down hard.');
+
+  // 3. Closed <<<THINK>>> followed by <<<ROLL>>> surfaces isCheckingRoll until <<<PROSE>>> starts
+  const checkingRoll = extractStreamingProse(
+    '<<<THINK>>>\n1) Echo: Armed scout\n<<<END_THINK>>>\n<<<ROLL>>>{"skill":"Stealth & Traps","base_pct":55'
+  );
+  assert.equal(checkingRoll.isThinking, false);
+  assert.equal(checkingRoll.isCheckingRoll, true);
+  assert.equal(checkingRoll.prose, '');
+
+  // 4. parseGameplayOutput handles <<<THINK>>>...<<<END_THINK>>> + <<<ROLL>>> + <<<PROSE>>> + <<<STATE>>>
+  const fullRollTurn = `<<<THINK>>>
+1) Echo: Cracked rib aches from the alley fight.
+2) Subtext: The sentry is bored and watching the lantern road.
+3) World: Dusk is settling fast.
+4) Edge: The iron latch clicks under Rowan's thumb.
+<<<END_THINK>>>
+<<<ROLL>>>{"skill":"Stealth & Traps","dice":"1d100","mode":"under","base_pct":55,"modifiers":[{"label":"Dusk Shadows","value":10}],"target_pct":65,"stakes":"Slip past unseen vs alarm"}<<<PROSE>>>
+Rowan eases the rusted bolt free as the sentry turns half a step toward the gatehouse arch.
+<<<STATE>>>{"choices":[],"state_deltas":{"time_minutes_elapsed":3}}<<<END>>>`;
+
+  const parsedRoll = parseGameplayOutput(fullRollTurn);
+  assert.ok(parsedRoll.pending_roll);
+  assert.equal(parsedRoll.pending_roll?.skill, 'Stealth & Traps');
+  assert.equal(
+    parsedRoll.narrative,
+    'Rowan eases the rusted bolt free as the sentry turns half a step toward the gatehouse arch.'
+  );
+  assert.ok(!parsedRoll.narrative.includes('Echo:'));
+  assert.ok(!parsedRoll.narrative.includes('THINK'));
+
+  // 5. parseGameplayOutput handles <<<THINK>>>...<<<END_THINK>>> + <<<PROSE>>> (non-roll turn)
+  const fullProseTurn = `<<<THINK>>>
+1) Echo: Sealed letter from Elara.
+2) Subtext: Garrik wants silver up front.
+3) World: Market bell strikes nine.
+4) Edge: A hooded courier watches from the well.
+<<<END_THINK>>>
+<<<PROSE>>>
+Garrik taps the anvil with his hammer and slides a canvas roll across the counter.
+<<<STATE>>>{"choices":["Inspect the roll","Ask about the courier","Leave the forge"],"pending_roll":null,"state_deltas":{"time_minutes_elapsed":5}}<<<END>>>`;
+
+  const parsedProse = parseGameplayOutput(fullProseTurn);
+  assert.equal(parsedProse.pending_roll, null);
+  assert.equal(
+    parsedProse.narrative,
+    'Garrik taps the anvil with his hammer and slides a canvas roll across the counter.'
+  );
+  assert.equal(parsedProse.choices.length, 3);
+
+  // 6. sanitizeNarrativeProse & stripThinkBlocks strip stray/unclosed THINK blocks
+  assert.equal(
+    sanitizeNarrativeProse('<<<THINK>>>secret plan<<<END_THINK>>>Clean line.<<<END_THINK>>>'),
+    'Clean line.'
+  );
+  assert.equal(stripThinkBlocks('<<<THINK>>>unclosed internal note').isThinking, true);
+
+  // 7. Contract & Hardcoded Engine Laws enforce <<<THINK>>> scratchpad and Anti-Slop banned phrases
+  assert.ok(PROSE_STATE_CONTRACT.includes('<<<THINK>>>'));
+  assert.ok(PROSE_STATE_CONTRACT.includes('<<<END_THINK>>>'));
+  const laws = buildHardcodedEngineLaws(createStarterCampaign(1), defaultSettings());
+  assert.ok(laws.includes('ANTI-SLOP & PACING LAW'));
+  assert.ok(laws.includes('predatory grace'));
+  assert.ok(laws.includes('jolt of ice'));
+  assert.ok(laws.includes('air tastes like ozone'));
+  assert.ok(laws.includes('tapestry'));
+  assert.ok(laws.includes('testament'));
+});
+
+test('Phase 1: getDaylightMeta returns exact band, short label, and gradient for all 6 windows', () => {
+  const cases: Array<[number, string, string, string]> = [
+    [0, 'DEEP NIGHT', 'Deep Night', '#1e1b4b'],
+    [299, 'DEEP NIGHT', 'Deep Night', '#0f172a'],
+    [300, 'DAWN', 'Dawn', '#9a3412'],
+    [449, 'DAWN', 'Dawn', '#f59e0b'],
+    [450, 'MORNING', 'Morning', '#0284c7'],
+    [719, 'MORNING', 'Morning', '#38bdf8'],
+    [720, 'AFTERNOON', 'Afternoon', '#0369a1'],
+    [1019, 'AFTERNOON', 'Afternoon', '#eab308'],
+    [1020, 'DUSK', 'Dusk', '#c2410c'],
+    [1169, 'DUSK', 'Dusk', '#581c87'],
+    [1170, 'NIGHT', 'Night', '#0f172a'],
+    [1439, 'NIGHT', 'Night', '#1d4ed8'],
+  ];
+  for (const [mins, bandPrefix, label, hex] of cases) {
+    const meta = getDaylightMeta(mins);
+    assert.ok(meta.band.startsWith(bandPrefix), `Expected ${mins} band to start with ${bandPrefix}, got ${meta.band}`);
+    assert.equal(meta.label, label);
+    assert.ok(meta.gradient.includes(hex), `Expected ${mins} gradient to include ${hex}, got ${meta.gradient}`);
+  }
+});
+
+test('Phase 1: strict fuzzy token-overlap skill matching snaps invented GM skill names onto true sheet skills', () => {
+  const camp = createStarterCampaign(1);
+  camp.character.injuries = [];
+  // Starter skills: Melee & Brawn (45), Ranged & Reflex (45), Arcana & Magic (25), Stealth & Traps (55), Survival & Perception (45), Persuasion & Guile (35)
+
+  // Invented "Tech & Lore" -> snaps to "Arcana & Magic" (25%) via lore/tech/arcana group overlap
+  const techLore = resolvePendingRollFromSheet(
+    { skill: 'Tech & Lore', base_pct: 60, modifiers: [], target_pct: 60, stakes: 'Decode rune lock' },
+    camp.character
+  );
+  assert.equal(techLore.skill, 'Arcana & Magic');
+  assert.equal(techLore.base_pct, 25);
+
+  // Invented "Firearms & Aim" -> snaps to "Ranged & Reflex" (45%)
+  const firearms = resolvePendingRollFromSheet(
+    { skill: 'Firearms & Aim', base_pct: 70, modifiers: [], target_pct: 70, stakes: 'Hit lantern chain' },
+    camp.character
+  );
+  assert.equal(firearms.skill, 'Ranged & Reflex');
+  assert.equal(firearms.base_pct, 45);
+
+  // Invented "Lockpicking Check" -> snaps to "Stealth & Traps" (55%)
+  const lockpick = resolvePendingRollFromSheet(
+    { skill: 'Lockpicking Check', base_pct: 30, modifiers: [], target_pct: 30, stakes: 'Pick iron padlock' },
+    camp.character
+  );
+  assert.equal(lockpick.skill, 'Stealth & Traps');
+  assert.equal(lockpick.base_pct, 55);
+
+  // Invented "Bluff & Diplomacy" -> snaps to "Persuasion & Guile" (35%)
+  const bluff = resolvePendingRollFromSheet(
+    { skill: 'Bluff & Diplomacy', base_pct: 50, modifiers: [], target_pct: 50, stakes: 'Talk past guard' },
+    camp.character
+  );
+  assert.equal(bluff.skill, 'Persuasion & Guile');
+  assert.equal(bluff.base_pct, 35);
+
+  // Truly unrelated skill still falls back cleanly to 45%
+  const unrelated = resolvePendingRollFromSheet(
+    { skill: 'Deep-Sea Navigation', base_pct: 20, modifiers: [], target_pct: 20, stakes: 'Chart reef' },
+    camp.character
+  );
+  assert.equal(unrelated.skill, 'Deep-Sea Navigation');
+  assert.equal(unrelated.base_pct, 45);
+});
+
+/* --------------------------------------------------------------------------
+   PHASE 2 REVAMP: PROGRESS CLOCKS, SVG WEDGES & WORLD BEAT CARDS
+   -------------------------------------------------------------------------- */
+test('Phase 2: renderClockSvg and buildClockWedgePaths generate exact 18x18 4/6/8-wedge pie clocks', () => {
+  for (const segs of [4, 6, 8] as const) {
+    const wedges = buildClockWedgePaths(segs, 8, 9, 9);
+    assert.equal(wedges.length, segs);
+    // First wedge starts at 12 o'clock: (9, 1)
+    assert.ok(wedges[0].startsWith('M 9 9 L 9 1 A 8 8 0 0 1 '));
+
+    const svg = renderClockSvg(2, segs, CLOCK_KIND_COLORS.danger);
+    assert.ok(svg.includes('width="18" height="18" viewBox="0 0 18 18"'));
+    const pathMatches = svg.match(/<path\b/g) || [];
+    assert.equal(pathMatches.length, segs);
+    const filledMatches = svg.match(/fill="#ef4444"/g) || [];
+    const emptyMatches = svg.match(/fill="#1b212e"/g) || [];
+    assert.equal(filledMatches.length, 2);
+    assert.equal(emptyMatches.length, segs - 2);
+  }
+
+  // Clamping & safe color guard
+  const fullSvg = renderClockSvg(99, 4, 'javascript:alert(1)');
+  assert.equal((fullSvg.match(/fill="#ef4444"/g) || []).length, 4);
+  assert.ok(!fullSvg.includes('javascript:'));
+});
+
+test('Phase 2: Progress Clock data model, contracts, TICKING CLOCKS LAW, and LIVE_STATE.clocks', () => {
+  assert.ok(BOOTSTRAP_JSON_CONTRACT.includes('"clocks":['));
+  assert.ok(PROSE_STATE_CONTRACT.includes('clocks_upsert:'));
+  assert.ok(PROSE_STATE_CONTRACT.includes('clocks_remove:'));
+
+  const empty = buildEmptyCampaign(1);
+  assert.deepEqual(empty.clocks, []);
+
+  const starter = createStarterCampaign(1);
+  assert.equal(starter.clocks.length, 2);
+  assert.equal(starter.clocks[0].segments, 4);
+  assert.equal(starter.clocks[0].kind, 'danger');
+  assert.equal(starter.clocks[1].segments, 6);
+  assert.equal(starter.clocks[1].kind, 'rival');
+
+  const laws = buildHardcodedEngineLaws(starter, defaultSettings());
+  assert.ok(laws.includes('TICKING CLOCKS LAW:'));
+  assert.ok(laws.includes('LIVE_STATE.clocks'));
+
+  // Completed clocks are omitted from LIVE_STATE.clocks
+  starter.clocks[0].filled = 4;
+  starter.clocks[0].completed = true;
+  const snap = buildCompactStateSnapshot(starter, true);
+  assert.equal(snap.clocks.length, 1);
+  assert.equal(snap.clocks[0].name, "Fenwick's Side-Tunnel Race");
+
+  // Normalization clamps filled & maps invalid segments cleanly
+  const norm = normalizeProgressClock({ name: 'Test Clock', segments: 5, filled: 9, kind: 'opportunity', trigger: 'Deal opens' });
+  assert.ok(norm);
+  assert.equal(norm.segments, 6);
+  assert.equal(norm.filled, 6);
+  assert.equal(norm.completed, true);
+});
+
+test('Phase 2: applyStateDeltas upserts, caps at 4 active clocks, triggers full clocks, and removes clocks', () => {
+  const camp = buildEmptyCampaign(1);
+  camp.turnCount = 3;
+
+  // Create 5 active clocks in one call -> capped strictly at 4
+  const res1 = applyStateDeltas(camp, {
+    clocks_upsert: [
+      { name: "Sabine's Crew", segments: 4, filled: 2, kind: 'rival', trigger: 'Sabine hits the Customs Vault without you', reason: 'Spotted near Dock 4' },
+      { name: 'Harbor Lockdown', segments: 6, filled: 1, kind: 'danger', trigger: 'Iron chains seal the river mouth' },
+      { name: 'Smuggler Window', segments: 4, filled: 1, kind: 'opportunity', trigger: 'Barge departs at high tide' },
+      { name: 'Inquisitor Trail', segments: 8, filled: 0, kind: 'danger', trigger: 'Safehouse compromised' },
+      { name: 'Fifth Overflow Clock', segments: 4, filled: 1, kind: 'danger', trigger: 'Should be ignored by cap' },
+    ],
+  });
+  assert.equal(camp.clocks.length, 4);
+  assert.ok(!camp.clocks.some((c) => c.name === 'Fifth Overflow Clock'));
+  assert.ok(res1.beats.some((b) => b.title === "CLOCK TICKED · Sabine's Crew 2/4" && b.kind === 'rival' && b.clock?.filled === 2));
+
+  // Case-insensitive match + filled_delta -> fills and triggers Sabine's Crew
+  camp.turnCount = 4;
+  const res2 = applyStateDeltas(camp, {
+    clocks_upsert: [
+      { name: "sabine's crew", filled_delta: 2, reason: 'Gunfire slowed you down' },
+    ],
+  });
+  const sabine = camp.clocks.find((c) => c.name === "Sabine's Crew")!;
+  assert.equal(sabine.filled, 4);
+  assert.equal(sabine.completed, true);
+  assert.equal(sabine.lastTickedTurn, 5);
+  assert.ok(
+    res2.beats.some(
+      (b) =>
+        b.title === "CLOCK TRIGGERED · Sabine's Crew 4/4" &&
+        b.detail === 'Sabine hits the Customs Vault without you' &&
+        b.clock?.filled === 4 &&
+        b.clock?.segments === 4
+    )
+  );
+
+  // Completed clock frees a slot so a 4th active clock can now be created
+  applyStateDeltas(camp, {
+    clocks_upsert: [
+      { name: 'Vault Aftermath', segments: 4, filled: 1, kind: 'danger', trigger: 'Watch sweeps the piers' },
+    ],
+  });
+  assert.equal(camp.clocks.filter((c) => !c.completed).length, 4);
+
+  // clocks_remove removes by name
+  applyStateDeltas(camp, { clocks_remove: ['Smuggler Window'] });
+  assert.ok(!camp.clocks.some((c) => c.name === 'Smuggler Window'));
+});
+
+test('Phase 2: applyStateDeltas emits World Beat cards for stage advance, quest payoff, and major NPC attitude shifts', () => {
+  const camp = createStarterCampaign(1);
+  camp.storyArc = {
+    mode: 'linear',
+    currentChapter: 1,
+    totalChapters: 6,
+    chapterTitle: 'The Fallen Keep',
+    chapterGoal: 'Reach the Gatehouse',
+    completed: false,
+  };
+
+  const res = applyStateDeltas(camp, {
+    story_arc: {
+      currentChapter: 2,
+      chapterTitle: 'Beneath the Black Water',
+      chapterGoal: 'Recover the silver censer from the Flooded Crypts',
+    },
+    jobs_upsert: [
+      { title: 'Recover the Stolen Supply Crates', status: 'COMPLETED' },
+    ],
+    npcs_upsert: [
+      { name: 'Marta Greaves', trust_delta: 20 },
+      { name: 'Fenwick Swift', status: 'HOSTILE' },
+    ],
+  });
+
+  assert.ok(res.beats.some((b) => b.kind === 'stage' && b.title.includes('STAGE ADVANCE') && b.title.includes('Chapter 2')));
+  assert.ok(res.beats.some((b) => b.kind === 'opportunity' && b.title.includes('LEAD PAID OFF') && b.title.includes('Recover the Stolen Supply Crates')));
+  assert.ok(res.beats.some((b) => b.kind === 'ally' && b.title.includes('ALLY GAINED') && b.title.includes('Marta Greaves')));
+  assert.ok(res.beats.some((b) => b.kind === 'danger' && b.title.includes('NPC SHIFT') && b.title.includes('Fenwick Swift')));
+});
+
+test('Phase 3: backward-compatible NPC agenda normalization, monograms, LIVE_STATE summaries, and LIVING CAST & FALLOUT LAW', () => {
+  // Legacy save without attitude, locationId, wants, knowsAboutPC, or looseEnds
+  const legacyCamp = createStarterCampaign(1);
+  legacyCamp.npcs = [
+    {
+      id: 'old_npc_1',
+      name: 'Dr. Mara Voss',
+      role: 'Surgeon',
+      faction: 'Brindleford',
+      trust: 40,
+      status: 'ALIVE',
+      location: 'Brindleford Village',
+      debt: '',
+      notes: 'Patches up delvers.',
+    },
+    {
+      id: 'old_npc_2',
+      name: 'Old Martha',
+      role: 'Witness',
+      faction: 'Town',
+      trust: 0,
+      status: 'ALIVE',
+      location: 'Unknown',
+      debt: '',
+      notes: '',
+    },
+  ];
+  // @ts-expect-error simulate pre-Phase-3 saved campaign missing looseEnds
+  delete legacyCamp.looseEnds;
+
+  ensureCampaignFields(legacyCamp);
+  assert.deepEqual(legacyCamp.looseEnds, []);
+  assert.equal(legacyCamp.npcs[0].attitude, 2); // inferred from trust 40
+  assert.equal(legacyCamp.npcs[0].locationId, 'brindleford'); // backfilled from location name
+  assert.equal(legacyCamp.npcs[1].attitude, 0);
+  assert.equal(legacyCamp.npcs[1].locationId, null);
+
+  // Monogram & attitude label helpers
+  assert.equal(getNpcMonogram('Marta Greaves'), 'MG');
+  assert.equal(getNpcMonogram('Dr. Mara Voss'), 'MV');
+  assert.equal(getNpcMonogram('Garrik'), 'GA');
+  assert.equal(clampNpcAttitude(5), 2);
+  assert.equal(clampNpcAttitude(-5), -2);
+  assert.equal(getNpcAttitudeLabel(-2), 'Hostile');
+  assert.equal(getNpcAttitudeLabel(-1), 'Guarded');
+  assert.equal(getNpcAttitudeLabel(0), 'Neutral');
+  assert.equal(getNpcAttitudeLabel(1), 'Warm');
+  assert.equal(getNpcAttitudeLabel(2), 'Loyal');
+
+  // Starter campaign seeds NPC agendas, loose ends, LIVE_STATE snapshot, and LIVING CAST & FALLOUT LAW
+  const starter = createStarterCampaign(1);
+  ensureCampaignFields(starter);
+  assert.equal(starter.looseEnds.length, 2);
+  assert.equal(hasBoardNotification(starter), true); // starter has a HOT loose end
+
+  const snap = buildCompactStateSnapshot(starter, true);
+  assert.ok(snap.npcs.length > 0 && snap.npcs.length <= 6);
+  assert.equal(snap.npcs[0].locationId, 'brindleford');
+  assert.ok(snap.npcs[0].wants);
+  assert.equal(snap.looseEnds.length, 2);
+
+  // PAID_OFF loose ends are filtered out of LIVE_STATE.looseEnds
+  starter.looseEnds[0].status = 'PAID_OFF';
+  const snapAfter = buildCompactStateSnapshot(starter, true);
+  assert.equal(snapAfter.looseEnds.length, 1);
+  assert.equal(snapAfter.looseEnds[0].status, 'HOT');
+
+  // Contracts and laws include Phase 3 directives
+  assert.ok(PROSE_STATE_CONTRACT.includes('loose_ends_upsert'));
+  assert.ok(PROSE_STATE_CONTRACT.includes('knowsAboutPC'));
+  assert.ok(BOOTSTRAP_JSON_CONTRACT.includes('"looseEnds"'));
+  const laws = buildHardcodedEngineLaws(starter, defaultSettings());
+  assert.ok(laws.includes('LIVING CAST & FALLOUT LAW:'));
+  assert.ok(laws.includes('loose_ends_upsert'));
+});
+
+test('Phase 3: applyStateDeltas emits NPC SHIFT attitude beat and amber FALLOUT TRIGGERED beat with max-6 Loose Ends cap', () => {
+  const camp = createStarterCampaign(1);
+  camp.turnCount = 4;
+  ensureCampaignFields(camp);
+
+  // Attitude shift on Garrik (0 Neutral -> -1 Guarded) + move him to whisperwood
+  const res1 = applyStateDeltas(camp, {
+    npcs_upsert: [
+      {
+        name: 'Garrik Ironhand',
+        attitude: -1,
+        locationId: 'whisperwood',
+        wants: 'Find who stole his forge hammer',
+        knowsAboutPC: 'Suspects you tipped off Fenwick',
+      },
+    ],
+  });
+  const garrik = camp.npcs.find((n) => n.name === 'Garrik Ironhand')!;
+  assert.equal(garrik.attitude, -1);
+  assert.equal(garrik.locationId, 'whisperwood');
+  assert.equal(garrik.location, 'Whisperwood Trail');
+  assert.equal(garrik.lastShiftedTurn, 5);
+  assert.ok(
+    res1.beats.some(
+      (b) =>
+        b.kind === 'danger' &&
+        b.title === 'NPC SHIFT · Garrik Ironhand: Neutral → Guarded'
+    )
+  );
+
+  // Notification dot fires when turnCount matches lastShiftedTurn even with no HOT loose ends
+  camp.turnCount = 5;
+  camp.looseEnds = [];
+  assert.equal(hasBoardNotification(camp), true);
+  camp.turnCount = 6;
+  assert.equal(hasBoardNotification(camp), false);
+
+  // Add 7 loose ends -> capped strictly at 6; mark one PAID_OFF -> emits amber 'rival' FALLOUT TRIGGERED beat
+  applyStateDeltas(camp, {
+    loose_ends_upsert: [
+      { title: 'Witness at the West Gate', locationId: 'brindleford', status: 'NEW', detail: 'Saw your muddy cloak.' },
+      { title: 'Broken lockpick in Armory', locationId: 'sunken_gate', status: 'HOT', detail: 'Goblin smith found brass tip.' },
+      { title: 'Forged cargo chit', locationId: 'stonebridge', status: 'NEW', detail: 'Peddler is checking ink.' },
+      { title: 'Bribed watchman', locationId: 'brindleford', status: 'NEW', detail: 'Wants double hush coin.' },
+      { title: 'Spared goblin runner', locationId: 'whisperwood', status: 'HOT', detail: 'Knows your face.' },
+      { title: 'Dropped surveyor compass', locationId: 'flooded_crypts', status: 'NEW', detail: 'Initials engraved.' },
+      { title: 'Seventh overflow lead', locationId: null, status: 'NEW', detail: 'Evicts oldest.' },
+    ],
+  });
+  assert.equal(camp.looseEnds.length, 6);
+  assert.ok(camp.looseEnds.some((le) => le.title === 'Seventh overflow lead'));
+  assert.ok(!camp.looseEnds.some((le) => le.title === 'Witness at the West Gate'));
+
+  const resFallout = applyStateDeltas(camp, {
+    loose_ends_upsert: [
+      {
+        title: 'Spared goblin runner',
+        status: 'PAID_OFF',
+        detail: 'The runner led an ambush patrol straight to your campfire.',
+      },
+    ],
+  });
+  const paid = camp.looseEnds.find((le) => le.title === 'Spared goblin runner')!;
+  assert.equal(paid.status, 'PAID_OFF');
+  assert.ok(
+    resFallout.beats.some(
+      (b) =>
+        b.kind === 'rival' &&
+        b.title === 'FALLOUT TRIGGERED · Spared goblin runner' &&
+        b.detail.includes('ambush patrol')
+    )
+  );
+});
+
+test('Phase 3: isMapNodeHot detects HOT loose ends, danger clocks, and threat >= 3 districts cleanly', () => {
+  const camp = createStarterCampaign(1);
+  ensureCampaignFields(camp);
+
+  const byId = Object.fromEntries(camp.locations.map((l) => [l.id, l]));
+
+  // Brindleford: threat 0, only NEW loose end -> NOT hot
+  const brindleHot = isMapNodeHot(byId.brindleford, camp.looseEnds, camp.clocks);
+  assert.equal(brindleHot.hot, false);
+
+  // Sunken Gate: threat 2, has HOT loose end + danger clock -> crimson hot
+  const gateHot = isMapNodeHot(byId.sunken_gate, camp.looseEnds, camp.clocks);
+  assert.equal(gateHot.hot, true);
+  assert.equal(gateHot.tone, 'crimson');
+
+  // Flooded Crypts: threat 3, no HOT loose end -> amber hot
+  const cryptHot = isMapNodeHot(byId.flooded_crypts, camp.looseEnds, camp.clocks);
+  assert.equal(cryptHot.hot, true);
+  assert.equal(cryptHot.tone, 'amber');
+
+  // normalizeLooseEnd resolves name ref to locationId or null
+  const le = normalizeLooseEnd(
+    { title: 'Test clue', locationId: 'Old Stonebridge Camp', status: 'hot', detail: 'Muddy note' },
+    camp.locations
+  );
+  assert.ok(le);
+  assert.equal(le.locationId, 'stonebridge');
+  assert.equal(le.status, 'HOT');
+});
+
+test('Phase 4: Beat Checkpoints exclude nested checkpoints/undoStack and cap strictly at 8 most recent', () => {
+  const starter = createStarterCampaign(1);
+  ensureCampaignFields(starter);
+  assert.equal(starter.checkpoints.length, 1);
+  assert.equal(starter.checkpoints[0].label, 'Opening Scene');
+  assert.equal(starter.checkpoints[0].day, 1);
+  assert.equal(starter.checkpoints[0].timeStr, '08:30');
+  assert.equal(starter.checkpoints[0].locationName, 'Brindleford Village');
+
+  const empty = buildEmptyCampaign(2);
+  assert.deepEqual(empty.checkpoints, []);
+
+  for (let i = 1; i <= 11; i++) {
+    starter.turnCount = i;
+    starter.clock.minutes = 540 + i * 15;
+    createBeatCheckpoint(starter, `Beat #${i}`);
+  }
+
+  assert.equal(starter.checkpoints.length, MAX_BEAT_CHECKPOINTS);
+  assert.equal(starter.checkpoints[0].label, 'Beat #4');
+  assert.equal(starter.checkpoints[starter.checkpoints.length - 1].label, 'Beat #11');
+
+  // Verify snapshotJson never nests checkpoints or undoStack
+  const lastSnap = JSON.parse(starter.checkpoints[starter.checkpoints.length - 1].snapshotJson) as Campaign;
+  assert.deepEqual(lastSnap.checkpoints, []);
+  assert.deepEqual(lastSnap.undoStack, []);
+  assert.equal(lastSnap.turnCount, 11);
+});
+
+test('Phase 4: restoreBeatCheckpoint rewinds state cleanly while preserving checkpoints up to that beat', () => {
+  const camp = createStarterCampaign(3);
+  ensureCampaignFields(camp);
+
+  const openingId = camp.checkpoints[0].id;
+  const startingGold = camp.character.currency1;
+
+  // Advance state and capture beat 2
+  camp.turnCount = 3;
+  camp.character.currency1 = 99;
+  camp.character.harmTier = 2;
+  camp.character.locationId = 'sunken_gate';
+  const cpMid = createBeatCheckpoint(camp, 'Reached Gatehouse');
+
+  // Advance further and capture beat 3
+  camp.turnCount = 7;
+  camp.character.currency1 = 0;
+  camp.character.harmTier = 3;
+  camp.status = 'DEAD';
+  createBeatCheckpoint(camp, 'Ambushed in Crypts');
+  assert.equal(camp.checkpoints.length, 3);
+
+  // Rewind to beat 2
+  const rewoundMid = restoreBeatCheckpoint(camp, cpMid.id);
+  assert.ok(rewoundMid);
+  assert.equal(rewoundMid.slotId, 3);
+  assert.equal(rewoundMid.status, 'ALIVE');
+  assert.equal(rewoundMid.turnCount, 3);
+  assert.equal(rewoundMid.character.currency1, 99);
+  assert.equal(rewoundMid.character.harmTier, 2);
+  assert.equal(rewoundMid.character.locationId, 'sunken_gate');
+  assert.equal(rewoundMid.checkpoints.length, 2);
+  assert.equal(rewoundMid.checkpoints[0].id, openingId);
+  assert.equal(rewoundMid.checkpoints[1].id, cpMid.id);
+
+  // Rewind all the way back to Opening Scene
+  const rewoundStart = restoreBeatCheckpoint(rewoundMid, openingId);
+  assert.ok(rewoundStart);
+  assert.equal(rewoundStart.turnCount, 0);
+  assert.equal(rewoundStart.character.currency1, startingGold);
+  assert.equal(rewoundStart.character.harmTier, 0);
+  assert.equal(rewoundStart.character.locationId, 'brindleford');
+  assert.equal(rewoundStart.checkpoints.length, 1);
+  assert.equal(rewoundStart.checkpoints[0].id, openingId);
+});
+
+test('Phase 4: maybeCaptureAutoCheckpoints triggers on chapter advance, clock fill, and leaving safe hub', () => {
+  const camp = createStarterCampaign(1);
+  ensureCampaignFields(camp);
+  camp.storyArc = normalizeStoryArc({ mode: 'mission', currentChapter: 1, totalChapters: 3 });
+
+  // 1) Leave threat===0 Safe Hub (brindleford) into threat>0 district (sunken_gate) + advance stage + fill a clock
+  const before1 = captureBeforeTurnCheckpointMeta(camp);
+  assert.equal(before1.wasSafeHub, true);
+
+  applyStateDeltas(camp, {
+    location_id: 'sunken_gate',
+    story_arc: { currentChapter: 2, chapterTitle: 'Breach' },
+    clocks_upsert: [
+      {
+        name: 'Gatehouse Fortification',
+        filled_delta: 4,
+      },
+    ],
+  });
+  camp.turnCount = 1;
+
+  const created1 = maybeCaptureAutoCheckpoints(camp, before1);
+  const labels1 = created1.map((c) => c.label);
+  assert.ok(labels1.includes('Stage 2 Started'), `expected Stage 2 Started in ${JSON.stringify(labels1)}`);
+  assert.ok(
+    labels1.some((l) => l.startsWith('Clock Triggered: Gatehouse Fortification')),
+    `expected Clock Triggered in ${JSON.stringify(labels1)}`
+  );
+  assert.ok(
+    labels1.some((l) => l.includes('Departed Brindleford Village') && l.includes('Sunken Keep')),
+    `expected Safe Hub departure checkpoint in ${JSON.stringify(labels1)}`
+  );
+
+  // 2) Moving from a danger district (sunken_gate, threat 2) to another danger district (flooded_crypts, threat 3) should NOT trigger departure checkpoint
+  const before2 = captureBeforeTurnCheckpointMeta(camp);
+  assert.equal(before2.wasSafeHub, false);
+  applyStateDeltas(camp, { location_id: 'flooded_crypts' });
+  camp.turnCount = 2;
+  const created2 = maybeCaptureAutoCheckpoints(camp, before2);
+  assert.equal(created2.length, 0);
+});
+
+test('Phase 4: Causal Chronicle Compression prompt and upgraded /canon_check prompt enforce strict contracts', () => {
+  assert.ok(CHRONICLE_COMPRESS_SYSTEM_PROMPT.includes('NEVER write vague literary summaries'));
+  const compPrompt = buildChronicleCompressPrompt(1, 6, 'PLAYER: I bribe the guard.\nGM: He pockets 10 gp.');
+  assert.ok(compPrompt.includes('FACTS:'));
+  assert.ok(compPrompt.includes('RELATIONS:'));
+  assert.ok(compPrompt.includes('EVIDENCE:'));
+  assert.ok(compPrompt.includes('NEVER write vague literary summaries'));
+  assert.ok(compPrompt.includes('bribe the guard'));
+
+  const camp = createStarterCampaign(1);
+  ensureCampaignFields(camp);
+  const canonPrompt = buildCanonCheckPrompt(camp, 'Clock jumped backwards', DEFAULT_WORLD_MD);
+  assert.ok(canonPrompt.includes('PINNED DIRECTOR BOARD'));
+  assert.ok(canonPrompt.includes('ACTIVE PROGRESS CLOCKS:'));
+  assert.ok(canonPrompt.includes('Gatehouse Fortification'));
+  assert.ok(canonPrompt.includes('TRACKED NPCS & LOCATIONS:'));
+  assert.ok(canonPrompt.includes('Marta Greaves'));
+  assert.ok(canonPrompt.includes('ACTIVE LOOSE ENDS:'));
+  assert.ok(canonPrompt.includes('npcs_upsert'));
+  assert.ok(canonPrompt.includes('clocks_upsert'));
+  assert.ok(canonPrompt.includes('set_time'));
+  assert.ok(canonPrompt.includes('director_update'));
+  assert.ok(canonPrompt.includes('WITHOUT erasing any of the player'));
+  assert.ok(canonPrompt.includes('Clock jumped backwards'));
+
+  const reminder = buildTurnRollReminder({
+    isRoll: false,
+    isFixState: false,
+    isCanonCheck: true,
+    combatActive: false,
+    looksRisky: false,
+    narrationPov: 'third',
+  });
+  assert.ok(reminder.includes('npcs_upsert'));
+  assert.ok(reminder.includes('clocks_upsert'));
+});
 
 

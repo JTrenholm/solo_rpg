@@ -26,6 +26,7 @@ export interface TurnResponse {
   rawText: string;
   usedModel: string;
   truncated: boolean;
+  usedFallback?: boolean;
 }
 
 function getBrowserAiClient(apiKeyOverride?: string): GoogleGenAI {
@@ -172,7 +173,7 @@ async function generateWithFallback(
 
   try {
     const res = await callModel(primary, opts.thinkingDepth);
-    if (res.rawText) return res;
+    if (res.rawText) return { ...res, usedFallback: false };
     throw new Error('Empty primary model response');
   } catch (firstErr) {
     if (!isFallbackEligibleError(firstErr) || fallback === primary) {
@@ -181,7 +182,7 @@ async function generateWithFallback(
     await delay(400);
     try {
       const fbRes = await callModel(fallback, 'LOW');
-      if (fbRes.rawText) return fbRes;
+      if (fbRes.rawText) return { ...fbRes, usedFallback: true };
     } catch (fbErr) {
       throw new Error(formatClientApiError(fbErr));
     }
@@ -230,7 +231,7 @@ export async function requestGmTurn(req: TurnRequest): Promise<TurnResponse> {
 
     try {
       const primaryRes = await streamFromModel(primary, req.thinkingDepth);
-      if (primaryRes.rawText.trim()) return primaryRes;
+      if (primaryRes.rawText.trim()) return { ...primaryRes, usedFallback: false };
       throw new Error('503 UNAVAILABLE empty stream');
     } catch (primaryErr) {
       if (primaryErr instanceof Error && primaryErr.message === 'CANCELLED') {
@@ -242,7 +243,7 @@ export async function requestGmTurn(req: TurnRequest): Promise<TurnResponse> {
       if (isFallbackEligibleError(primaryErr)) {
         try {
           const fbRes = await streamFromModel(fallback, 'LOW');
-          if (fbRes.rawText.trim()) return fbRes;
+          if (fbRes.rawText.trim()) return { ...fbRes, usedFallback: true };
         } catch (fbErr) {
           if (fbErr instanceof Error && fbErr.message === 'CANCELLED') throw fbErr;
           throw new Error(formatClientApiError(fbErr));
@@ -270,7 +271,7 @@ export async function requestCampaignBootstrap(
   systemInstruction: string,
   prompt: string,
   model?: GeminiModelId
-): Promise<{ rawText: string; usedModel: string }> {
+): Promise<{ rawText: string; usedModel: string; usedFallback?: boolean }> {
   const ai = getBrowserAiClient();
   const res = await generateWithFallback(ai, {
     contents: prompt,
@@ -282,7 +283,7 @@ export async function requestCampaignBootstrap(
   if (!res.rawText.trim()) {
     throw new Error('Campaign generator returned empty output.');
   }
-  return { rawText: res.rawText, usedModel: res.usedModel };
+  return { rawText: res.rawText, usedModel: res.usedModel, usedFallback: res.usedFallback };
 }
 
 export async function requestWorldAndRulesForge(
